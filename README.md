@@ -2,7 +2,7 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
-Version 0.1.1 passes a clean guitar through, with a tuner and a noise gate. Planned next: octave, overdrive, fuzz and sustain with a basic amp and speaker, then long reverb, delay, modulation and freeze, then a board you can rearrange with presets.
+Version 0.1.2 passes a clean guitar through, with a tuner and a noise gate. Planned next: octave, overdrive, fuzz and sustain with a basic amp and speaker, then long reverb, delay, modulation and freeze, then a board you can rearrange with presets.
 
 ## Setting up
 
@@ -16,7 +16,9 @@ These steps are for a Steinberg UR22C. Other soundcards with an ASIO driver work
 
 The app uses the soundcard's own ASIO driver when it finds one, because Windows audio adds delay. The line at the bottom shows which is in use. If you hear nothing, check for a message at the top of the window: the app starts muted when it has to use Windows audio, in case that's a microphone next to speakers.
 
-If there's a noticeable delay, open **Audio settings** and choose a smaller buffer. 128 samples is a good start. Go back up if you hear crackling.
+If there's a noticeable delay, close other audio software and lower the buffer size in the driver's own settings. Open them with **Driver settings** at the top of the window, or **Control Panel** in Audio settings. Try 256 samples, then 128, and go back up if you hear crackling. Leave the buffer size in Audio settings alone: some drivers reset repeatedly when an app asks for a different size from their own.
+
+If something goes wrong with the soundcard, the details are in `%APPDATA%\Guitar Rack\Guitar Rack.log`.
 
 | Key | Action |
 | --- | --- |

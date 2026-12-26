@@ -15,12 +15,20 @@ public:
         options.folderName = getApplicationName();
         options.osxLibrarySubFolder = "Application Support";
         settings = std::make_unique<juce::PropertiesFile> (options);
+
+        // Kept small, for working out soundcard problems after the fact.
+        logger = std::make_unique<juce::FileLogger> (options.getDefaultFile().getSiblingFile ("Guitar Rack.log"),
+                                                     "Guitar Rack " + getApplicationVersion() + ", " + juce::SystemStats::getOperatingSystemName(),
+                                                     128 * 1024);
+        juce::Logger::setCurrentLogger (logger.get());
         window = std::make_unique<MainWindow> (*settings);
     }
 
     void shutdown() override
     {
         window.reset();
+        juce::Logger::setCurrentLogger (nullptr);
+        logger.reset();
         settings.reset();
     }
 
@@ -44,6 +52,7 @@ private:
     };
 
     std::unique_ptr<juce::PropertiesFile> settings;
+    std::unique_ptr<juce::FileLogger> logger;
     std::unique_ptr<MainWindow> window;
 };
 

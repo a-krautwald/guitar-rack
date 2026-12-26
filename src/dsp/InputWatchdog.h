@@ -1,6 +1,5 @@
 #pragma once
 
-#include <algorithm>
 #include <atomic>
 #include <functional>
 
@@ -38,33 +37,27 @@ public:
     }
 
     /** UI thread, at a steady rate. Returns true when the soundcard should be restarted.
-        Waits longer after each attempt, so a card that stays dead isn't restarted constantly. */
+        Only a card that was working is restarted, and only a few times. */
     bool shouldRestart (double secondsSinceLastCall, double sampleRate)
     {
         const auto count = blocks.load (std::memory_order_relaxed);
         stalled = count == lastCount ? stalled + secondsSinceLastCall : 0.0;
         lastCount = count;
         sinceRestart += secondsSinceLastCall;
+        if (sinceRestart > 60.0)
+            restarts = 0;
 
-        const auto frozen = live.load (std::memory_order_relaxed)
-                            && repeated.load (std::memory_order_relaxed) > static_cast<int> (1.5 * sampleRate);
-        if (stalled < 1.5 && ! frozen)
-        {
-            if (sinceRestart > 60.0)
-                wait = firstWait;
-            return false;
-        }
-
-        if (sinceRestart < wait)
+        const auto frozen = repeated.load (std::memory_order_relaxed) > static_cast<int> (1.5 * sampleRate);
+        if (! live.load (std::memory_order_relaxed) || (stalled < 1.5 && ! frozen) || sinceRestart < 3.0 || restarts >= 3)
             return false;
 
-        wait = std::min (60.0, wait * 2.0);
-        restarted();
+        ++restarts;
+        opened();
         return true;
     }
 
     /** UI thread, whenever a soundcard is opened. */
-    void restarted()
+    void opened()
     {
         stalled = sinceRestart = 0.0;
         repeated = 0;
@@ -72,13 +65,12 @@ public:
     }
 
 private:
-    static constexpr double firstWait = 3.0;
-
     std::atomic<unsigned> blocks { 0 };
     std::atomic<int> repeated { 0 };
     std::atomic<bool> live { false };
     float lastSum = 0.0f;       // audio thread
     unsigned lastCount = 0;     // UI thread from here on
-    double stalled = 0.0, sinceRestart = 1.0e6, wait = firstWait;
+    double stalled = 0.0, sinceRestart = 0.0;
+    int restarts = 0;
 };
 } // namespace rack

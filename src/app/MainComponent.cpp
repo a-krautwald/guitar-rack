@@ -318,7 +318,8 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
         {
             case Notice::noSoundcard: openSoundcard(); break;
             case Notice::slowDriver:  switchToSoundcardDriver(); break;
-            case Notice::bigBuffer:   useSmallerBuffer(); break;
+            case Notice::bigBuffer:   showDriverSettings(); break;
+            case Notice::unstable:    openSoundcard(); break;
             case Notice::muted:       mute.setToggleState (false, juce::sendNotification); break;
             case Notice::none:        break;
         }
@@ -459,7 +460,14 @@ void MainComponent::refresh()
 
     if (devices != nullptr && devices->getCurrentAudioDevice() != nullptr && settingsWindow == nullptr
         && watchdog.shouldRestart (1.0 / 30.0, rate))
+    {
+        juce::Logger::writeToLog ("The soundcard stopped sending input, restarting it");
+        identicalStarts = 0;
         restartSoundcard();
+    }
+
+    if (identicalStarts >= 3)
+        stopRestartLoop();
 
     updateNotice();
 }
@@ -467,6 +475,30 @@ void MainComponent::refresh()
 void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     prepare (device->getCurrentSampleRate());
+    watchdog.opened();
+
+    const auto description = device->getTypeName() + ", " + device->getName() + ", " + juce::String (device->getCurrentSampleRate())
+                             + " Hz, " + juce::String (device->getCurrentBufferSizeSamples()) + " samples";
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (description != lastStart || now - firstStartTime > 15000.0)
+    {
+        lastStart = description;
+        firstStartTime = now;
+        identicalStarts = 0;
+    }
+    ++identicalStarts;
+
+    juce::StringArray sizes;
+    for (auto size : device->getAvailableBufferSizes())
+        sizes.add (juce::String (size));
+    juce::Logger::writeToLog ("Started " + description + ", driver prefers " + juce::String (device->getDefaultBufferSize())
+                              + ", latency in " + juce::String (device->getInputLatencyInSamples()) + " out "
+                              + juce::String (device->getOutputLatencyInSamples()) + ", sizes " + sizes.joinIntoString (" "));
+}
+
+void MainComponent::audioDeviceError (const juce::String& message)
+{
+    juce::Logger::writeToLog ("Soundcard error: " + message);
 }
 
 void MainComponent::audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut,
@@ -485,10 +517,12 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* in, in
 //==============================================================================
 void MainComponent::openSoundcard()
 {
+    gaveUp = false;
+    identicalStarts = 0;
     for (auto* type : devices->getAvailableDeviceTypes())
         type->scanForDevices();
 
-    if (const auto saved = settings.getXmlValue ("soundcard"))
+    if (const auto saved = savedSoundcard())
     {
         // No fallback: quietly switching to a laptop's own microphone and speakers would howl.
         devices->initialise (2, 2, saved.get(), false);
@@ -500,7 +534,7 @@ void MainComponent::openSoundcard()
             openWindowsAudio();
     }
 
-    watchdog.restarted();
+    watchdog.opened();
     updateDeviceInfo();
 }
 
@@ -532,13 +566,15 @@ bool MainComponent::openSoundcardDriver (const juce::String& name)
     setup.setAttribute ("deviceType", "ASIO");
     setup.setAttribute ("audioInputDeviceName", name);
     setup.setAttribute ("audioOutputDeviceName", name);
-    setup.setAttribute ("audioDeviceBufferSize", 128);
 
     driverError = devices->initialise (2, 2, &setup, false);
     if (driverError.isEmpty() && devices->getCurrentAudioDevice() == nullptr)
         driverError = "it didn't open";
     if (driverError.isNotEmpty())
+    {
+        juce::Logger::writeToLog (name + " didn't open: " + driverError);
         return false;
+    }
 
     // The UR22C and its siblings have their Hi-Z switch on input 2.
     if (name.containsIgnoreCase ("steinberg"))
@@ -594,31 +630,73 @@ void MainComponent::switchToSoundcardDriver()
         inputIndex = previousInput;
         devices->initialise (2, 2, previous.get(), false);
     }
-    watchdog.restarted();
+    watchdog.opened();
     updateDeviceInfo();
 }
 
-void MainComponent::useSmallerBuffer()
+/** An ASIO driver's buffer size belongs in the driver's own settings. Asking for a different one from here makes
+    some drivers, Steinberg's among them, reset over and over. */
+void MainComponent::showDriverSettings()
 {
-    settings.setValue ("smallerBufferTried", true); // offered once, as some computers crackle with small buffers
-    auto setup = devices->getAudioDeviceSetup();
-    setup.bufferSize = 128;
-    devices->setAudioDeviceSetup (setup, true);
-
-    // Some drivers only change their buffer in their own control panel.
+    settings.setValue ("driverSettingsOffered", true); // once, as some computers need a large buffer
     if (auto* device = devices->getCurrentAudioDevice())
-        if (device->getCurrentBufferSizeSamples() > 256 && device->hasControlPanel() && device->showControlPanel())
+    {
+        juce::Logger::writeToLog ("Opening the driver's settings");
+        if (device->showControlPanel()) // false when the panel is a separate window; the driver then asks for a reset itself
             restartSoundcard();
+    }
+}
 
-    watchdog.restarted();
+/** The soundcard as last used, leaving an ASIO driver to decide its own buffer size. */
+std::unique_ptr<juce::XmlElement> MainComponent::savedSoundcard() const
+{
+    auto saved = settings.getXmlValue ("soundcard");
+    if (saved != nullptr && saved->getStringAttribute ("deviceType") == "ASIO")
+        saved->removeAttribute ("audioDeviceBufferSize");
+    return saved;
+}
+
+void MainComponent::stopRestartLoop()
+{
+    auto* device = devices->getCurrentAudioDevice();
+    if (device == nullptr)
+        return;
+
+    const auto usingOwnSize = device->getCurrentBufferSizeSamples() == device->getDefaultBufferSize();
+    juce::Logger::writeToLog ("Restart loop at " + juce::String (device->getCurrentBufferSizeSamples()) + " samples, driver prefers "
+                              + juce::String (device->getDefaultBufferSize()));
+    auto state = devices->createStateXml();
+    devices->closeAudioDevice();
+    identicalStarts = 0;
+
+    if (usingOwnSize || state == nullptr)
+    {
+        gaveUp = true;
+    }
+    else
+    {
+        state->removeAttribute ("audioDeviceBufferSize");
+        devices->initialise (2, 2, state.get(), false);
+    }
+    watchdog.opened();
     updateDeviceInfo();
 }
 
 void MainComponent::restartSoundcard()
 {
+    const auto state = devices->createStateXml();
     devices->closeAudioDevice();
-    devices->restartLastAudioDevice();
-    watchdog.restarted();
+    if (state != nullptr)
+    {
+        if (state->getStringAttribute ("deviceType") == "ASIO")
+            state->removeAttribute ("audioDeviceBufferSize");
+        devices->initialise (2, 2, state.get(), false);
+    }
+    else
+    {
+        devices->restartLastAudioDevice();
+    }
+    watchdog.opened();
     updateDeviceInfo();
 }
 
@@ -646,7 +724,7 @@ void MainComponent::chooseOutput()
     const auto error = devices->setAudioDeviceSetup (setup, true);
     if (error.isNotEmpty())
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "That output didn't open", error, {}, this);
-    watchdog.restarted();
+    watchdog.opened();
     updateDeviceInfo();
 }
 
@@ -720,6 +798,12 @@ void MainComponent::updateNotice()
     {
         shownNotice = Notice::none;
     }
+    else if (device == nullptr && gaveUp)
+    {
+        shownNotice = Notice::unstable;
+        message = "The soundcard's driver keeps restarting, so it was stopped";
+        action = "Try again";
+    }
     else if (device == nullptr)
     {
         shownNotice = Notice::noSoundcard;
@@ -744,11 +828,11 @@ void MainComponent::updateNotice()
             action = driverError.isEmpty() ? "Use faster driver" : "Try again";
         }
     }
-    else if (device->getCurrentBufferSizeSamples() > 256 && ! settings.getBoolValue ("smallerBufferTried"))
+    else if (device->getCurrentBufferSizeSamples() > 256 && ! settings.getBoolValue ("driverSettingsOffered") && device->hasControlPanel())
     {
         shownNotice = Notice::bigBuffer;
-        message = "A smaller buffer than " + juce::String (device->getCurrentBufferSizeSamples()) + " samples would cut the delay";
-        action = "Use 128";
+        message = "For less delay, lower the buffer size in the driver's own settings";
+        action = "Driver settings";
     }
     else
     {

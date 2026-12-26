@@ -17,6 +17,7 @@ void check (bool ok, const char* what)
 struct FakeDevice;
 FakeDevice* openDevice = nullptr;
 int timesOpened = 0;
+int driverSize = 512; // set in the driver's own settings
 
 struct FakeDevice final : juce::AudioIODevice
 {
@@ -34,7 +35,28 @@ struct FakeDevice final : juce::AudioIODevice
     juce::StringArray getInputChannelNames() override      { return { "In 1", "In 2" }; }
     juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
     juce::Array<int> getAvailableBufferSizes() override    { return { 64, 128, 256, 512 }; }
-    int getDefaultBufferSize() override                    { return 512; }
+    int getDefaultBufferSize() override                    { return getTypeName() == "ASIO" ? driverSize : 512; }
+    bool hasControlPanel() const override                  { return getTypeName() == "ASIO"; }
+    bool showControlPanel() override
+    {
+        driverSize = 128;
+        resetWanted = true;
+        return false;
+    }
+
+    /** What JUCE does half a second after a driver asks for a reset. */
+    void resetIfWanted()
+    {
+        if (! std::exchange (resetWanted, false))
+            return;
+        auto* c = callback;
+        const auto size = buffer;
+        const auto in = inputs, out = outputs;
+        close();
+        open (in, out, 48000.0, panelUsed() ? driverSize : size);
+        start (c);
+    }
+    bool panelUsed() const { return driverSize == 128; }
 
     juce::String open (const juce::BigInteger& in, const juce::BigInteger& out, double, int size) override
     {
@@ -45,6 +67,8 @@ struct FakeDevice final : juce::AudioIODevice
         inputs.setRange (2, 32, false);
         outputs.setRange (numOutputs, 32, false);
         buffer = size;
+        // A fussy driver objects to every size but its own, each time it's opened.
+        resetWanted = getTypeName() == "ASIO" && (size != driverSize || alwaysResets);
         opened = true;
         openDevice = this;
         ++timesOpened;
@@ -99,7 +123,8 @@ struct FakeDevice final : juce::AudioIODevice
 
     juce::String inputName;
     int numOutputs, buffer = 0;
-    bool fails, opened = false;
+    bool fails, opened = false, resetWanted = false;
+    static inline bool alwaysResets = false;
     double t = 0.0;
     juce::BigInteger inputs, outputs;
     juce::AudioIODeviceCallback* callback = nullptr;
@@ -156,6 +181,8 @@ struct Session
         for (int i = 0; i < juce::roundToInt (seconds * 30.0); ++i)
         {
             peak = openDevice != nullptr ? openDevice->run (frozen) : 0.0f;
+            if (i % 30 == 29 && openDevice != nullptr)
+                openDevice->resetIfWanted();
             window.refresh();
         }
         return peak;
@@ -172,11 +199,20 @@ void testSteinbergDriver()
     check (openDevice != nullptr && openDevice->getName() == "Yamaha Steinberg USB ASIO", "first run opens the Steinberg driver");
     if (openDevice == nullptr)
         return;
-    check (openDevice->buffer == 128, "with a small buffer");
+    check (openDevice->buffer == 512, "with the buffer size set in the driver");
     check (s.window.inputChoice.getText() == "Input 2", "on the Hi-Z input");
     check (! s.window.mute.getToggleState(), "not muted");
     check (s.run (0.5) > 0.03f, "the guitar is audible");
-    check (s.window.notice.getText().isEmpty(), "with nothing to warn about");
+    check (s.window.noticeAction.getButtonText() == "Driver settings", "a large buffer is pointed out");
+    s.window.noticeAction.onClick();
+    s.run (2.0);
+    check (openDevice->buffer == 128, "a size chosen in the driver's settings is picked up");
+    check (s.window.notice.getText().isEmpty(), "with nothing left to warn about");
+    const auto before = timesOpened;
+    s.run (10.0);
+    check (timesOpened == before, "and stays stable");
+    driverSize = 512;
+    openDevice->buffer = 512;
 
     s.window.outputChoice.setSelectedId (2, juce::sendNotificationSync);
     check (openDevice->outputs[2] && openDevice->outputs[3] && ! openDevice->outputs[0], "outputs 3-4 can be chosen");
@@ -243,11 +279,41 @@ void testUpgradeFromMutedDriver()
     check (window.noticeAction.getButtonText() == "Unmute", "a saved mute is pointed out on the ASIO driver too");
     window.noticeAction.onClick();
     window.refresh();
-    check (window.noticeAction.getButtonText() == "Use 128", "a 512 sample buffer is pointed out");
-    window.noticeAction.onClick();
-    window.refresh();
-    check (openDevice != nullptr && openDevice->buffer == 128, "and changed to 128");
-    check (window.notice.getText().isEmpty(), "with nothing left to warn about");
+    check (window.noticeAction.getButtonText() == "Driver settings", "a large buffer is pointed out");
+}
+
+/** The freeze seen in 0.1.1: asking for 128 from the app when the driver is set to 512. */
+void testFussyDriver()
+{
+    Session s;
+    auto setup = s.window.soundcards()->getAudioDeviceSetup();
+    setup.bufferSize = 128;
+    s.window.soundcards()->setAudioDeviceSetup (setup, true);
+    check (openDevice != nullptr && openDevice->buffer == 128, "128 can still be forced in Audio settings");
+    auto before = timesOpened;
+    s.run (20.0);
+    check (timesOpened - before <= 3, "a driver that rejects it isn't restarted for ever");
+    check (openDevice != nullptr && openDevice->buffer == 512, "the driver's own size is restored");
+    check (s.run (0.5) > 0.03f, "and the guitar is audible");
+
+    FakeDevice::alwaysResets = true;
+    s.window.soundcards()->closeAudioDevice();
+    s.window.soundcards()->restartLastAudioDevice();
+    s.run (10.0);
+    check (openDevice == nullptr && s.window.noticeAction.getButtonText() == "Try again", "a driver that never settles is stopped, with a message");
+    FakeDevice::alwaysResets = false;
+    s.window.noticeAction.onClick();
+    check (s.run (1.0) > 0.03f, "Try again works");
+}
+
+void testUpgradeFromSaved128()
+{
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    settings.setValue ("soundcard", "<DEVICESETUP deviceType=\"ASIO\" audioOutputDeviceName=\"Yamaha Steinberg USB ASIO\""
+                                    " audioInputDeviceName=\"Yamaha Steinberg USB ASIO\" audioDeviceBufferSize=\"128\"/>");
+    MainComponent window (settings, std::make_unique<FakeManager> (Machine {}));
+    check (openDevice != nullptr && openDevice->buffer == 512, "a saved size the driver isn't set to is ignored");
 }
 
 void testRecovery()
@@ -280,6 +346,8 @@ int main (int argc, char* argv[])
     testFailingDriver();
     testSwitchingFromWindowsAudio();
     testUpgradeFromMutedDriver();
+    testFussyDriver();
+    testUpgradeFromSaved128();
     testRecovery();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;

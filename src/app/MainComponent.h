@@ -95,6 +95,7 @@ public:
     rack::Engine engine;
     void prepare (double sampleRate);
     void refresh();
+    juce::AudioDeviceManager* soundcards() { return devices.get(); }
 
     juce::ComboBox inputChoice, outputChoice;
     juce::TextButton mute { "Mute" };
@@ -106,6 +107,7 @@ private:
                                            const juce::AudioIODeviceCallbackContext&) override;
     void audioDeviceAboutToStart (juce::AudioIODevice*) override;
     void audioDeviceStopped() override {}
+    void audioDeviceError (const juce::String&) override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override { refresh(); }
 
@@ -115,7 +117,9 @@ private:
     bool openSoundcardDriver (const juce::String& name);
     void switchToSoundcardDriver();
     void restartSoundcard();
-    void useSmallerBuffer();
+    void showDriverSettings();
+    void stopRestartLoop();
+    std::unique_ptr<juce::XmlElement> savedSoundcard() const;
     void chooseOutput();
     void updateNotice();
     void showAudioSettings();
@@ -136,7 +140,13 @@ private:
 
     rack::InputWatchdog watchdog;
     juce::String driverAvailable, driverError; // an ASIO driver that could be used instead of Windows audio
-    enum class Notice { none, noSoundcard, slowDriver, bigBuffer, muted } shownNotice = Notice::none;
+    enum class Notice { none, noSoundcard, slowDriver, bigBuffer, unstable, muted } shownNotice = Notice::none;
+
+    // The same configuration starting again and again means that the driver keeps rejecting it.
+    juce::String lastStart;
+    double firstStartTime = 0.0;
+    int identicalStarts = 0;
+    bool gaveUp = false;
 
     juce::Label title;
     juce::TextButton audioSettings { "Audio settings" };
