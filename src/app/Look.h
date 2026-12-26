@@ -37,12 +37,17 @@ private:
     float scale = 0.0f;
 };
 
+/** Pedals are this high, and as wide as there's room for. */
+constexpr int pedalHeight = 314;
 juce::Image paintPedal (rack::Engine::Unit, int width, int height, float scale, bool on);
 juce::Image paintTuner (int width, int height, float scale);
-constexpr int numValves = 8;
-juce::Image paintAmp (int width, int height, float scale, bool on, juce::Rectangle<int> grille, juce::Rectangle<int> plate);
+constexpr int numValves = 6;
+/** The parts of the amp that others need to find: the grille in front of the valves, and the plate with the knobs. */
+inline juce::Rectangle<int> ampGrille (juce::Rectangle<int> amp) { return amp.reduced (12).withHeight (88); }
+inline juce::Rectangle<int> ampPlate (juce::Rectangle<int> amp) { return amp.reduced (12).withTrimmedTop (96); }
+juce::Image paintAmp (int width, int height, float scale, bool on);
 /** The floor with a rug on it, and the empty board. */
-juce::Image paintFloor (int width, int height, juce::Rectangle<int> board, std::initializer_list<juce::Rectangle<int>> panels);
+juce::Image paintFloor (int width, int height, juce::Rectangle<int> board, juce::Rectangle<int> shelf, std::initializer_list<juce::Rectangle<int>> panels);
 
 void drawKnob (juce::Graphics&, juce::Rectangle<float> area, float angle, Finish::Knob, bool focused);
 void drawStomp (juce::Graphics&, juce::Rectangle<float> area, bool focused, bool highlighted, bool down);
@@ -51,6 +56,14 @@ void drawLight (juce::Graphics&, juce::Point<float> centre, bool on);
 void drawGlow (juce::Graphics&, juce::Point<float> centre);
 /** A strip of tape with something written on it. */
 void drawTape (juce::Graphics&, const juce::String&, juce::Point<float> centre, float maxWidth, float degrees);
+
+/** The patch cable the signal runs through. */
+void drawCable (juce::Graphics&, const juce::Path&);
+void drawPlug (juce::Graphics&, juce::Point<float> centre);
+/** Shows which way the signal goes. The angle is clockwise, from pointing right. */
+void drawArrow (juce::Graphics&, juce::Point<float> centre, float angle);
+/** A round button in the corner of something, with a cross on it. */
+void drawCross (juce::Graphics&, juce::Rectangle<float> area, bool highlighted);
 
 /** Holds on to the fonts and textures for as long as a window needs them. */
 struct Assets;

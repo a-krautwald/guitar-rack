@@ -80,11 +80,22 @@ public:
         depth = 0.1f * depthKnob;
     }
 
+    /** Follows the tempo instead of the speed knob, with the tremolo at its loudest when the cycle count is whole.
+        It drifts into place over half a second or so, since a jump would click. */
+    void follow (double cycleSeconds, double cycles)
+    {
+        auto behind = cycles + 0.75 - phase;
+        behind -= std::round (behind);
+        step = (1.0 / cycleSeconds + 5.0 * behind) / rate;
+    }
+
     Stereo process (float x)
     {
         phase += step;
         if (phase >= 1.0)
             phase -= 1.0;
+        else if (phase < 0.0)
+            phase += 1.0;
         const auto a = wave (phase), b = wave (phase + 0.25);
 
         switch (type)

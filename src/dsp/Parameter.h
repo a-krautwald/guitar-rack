@@ -6,6 +6,8 @@
 
 namespace rack
 {
+struct Timing;
+
 /** A knob. Set from any thread, read by the audio thread. The id is used in saved settings, so it mustn't change. */
 struct Parameter
 {
@@ -21,6 +23,7 @@ struct Parameter
     const char* const unit;
     const float min, max, defaultValue;
     const std::vector<const char*> choices; // names for the values 0, 1, 2... of a selector
+    Timing* timing = nullptr; // if it can follow the tempo
 
 private:
     std::atomic<float> value;

@@ -472,7 +472,7 @@ void testRearranging()
 
         // Drag the reverb by its body to just left of the fuzz, with real mouse events.
         const auto source = juce::Desktop::getInstance().getMainMouseSource();
-        const juce::Point<float> grab (10.0f, 140.0f);
+        const juce::Point<float> grab (6.0f, 200.0f);
         const auto event = [&] (juce::Point<float> position)
         {
             const auto now = juce::Time::getCurrentTime();
@@ -494,10 +494,24 @@ void testRearranging()
         reverb.mouseUp (event (grab));
         check (window.engine.order() == expected, "a click doesn't move it");
 
-        // All of them in front of the amp.
+        // The amp goes anywhere too.
+        auto& amp = window.boardUnit (Unit::amp);
+        const auto dropAmp = [&] (juce::Point<int> centre) { amp.onDrag (centre - juce::Point<int> (amp.getWidth() / 2, amp.getHeight() / 2)); amp.onDrop(); window.resized(); };
+        dropAmp ({ 220, 300 });
+        check (window.engine.order().front() == Unit::amp, "the amp can go first");
+        dropAmp ({ 1380, 700 });
+        check (window.engine.order().back() == Unit::amp && amp.getY() == window.pedal (Unit::delay).getY(), "or last, in the lower row");
+        dropAmp ({ window.pedal (Unit::freeze).getBounds().getCentreX() + 10, 700 });
+        const auto order = window.engine.order();
+        check (std::find (order.begin(), order.end(), Unit::amp) - std::find (order.begin(), order.end(), Unit::freeze) == 1, "or between two pedals");
+        window.resized();
+        snapshot (window, "-amp-below");
+        dropAmp ({ 1380, 700 });
+
+        // All of them in one row.
         for (auto unit : { Unit::modulation, Unit::superFreeze, Unit::freeze, Unit::delay })
         {
-            window.pedal (unit).onDrag ({ 1300, 288 });
+            window.pedal (unit).onDrag ({ 1300, 160 });
             window.pedal (unit).onDrop();
         }
         check (window.engine.order().back() == Unit::amp, "every pedal can go before the amp");
@@ -506,8 +520,203 @@ void testRearranging()
     }
     MainComponent window (settings, nullptr);
     check (window.engine.order().back() == Unit::amp, "the order is remembered");
+    check (window.boardUnit (Unit::amp).getY() > window.pedal (Unit::fuzz).getY(), "and so are the rows");
     check (window.pedal (Unit::reverb).getX() < window.pedal (Unit::fuzz).getX() && window.pedal (Unit::reverb).getY() == window.pedal (Unit::fuzz).getY(),
            "and shown");
+}
+
+void testBuildingABoard()
+{
+    using Unit = rack::Engine::Unit;
+    using Units = std::vector<Unit>;
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    {
+        MainComponent window (settings, nullptr);
+        auto& engine = window.engine;
+        engine.fuzzTone = 8.0f;
+        window.presets.save ("Mine");
+        check (! window.shelfItem (Unit::fuzz).isVisible(), "a pedal on the board isn't on the shelf");
+        window.pedal (Unit::fuzz).remove.onClick();
+        check (! engine.isOnBoard (Unit::fuzz) && ! window.pedal (Unit::fuzz).isVisible() && window.shelfItem (Unit::fuzz).isVisible(), "the cross puts a pedal on the shelf");
+        check (window.presets.isEdited(), "which counts as a change to the preset");
+        const auto wasOn = engine.fuzzOn.load();
+        window.keyPressed (juce::KeyPress ('5', {}, '5'));
+        check (engine.fuzzOn.load() == wasOn, "its key does nothing there");
+        engine.fuzzOn = false;
+        window.pedal (Unit::fuzz).sync();
+        window.shelfItem (Unit::fuzz).onClick();
+        check (engine.order() == rack::Engine::usualOrder && engine.fuzzOn.load() && juce::exactlyEqual (engine.fuzzTone.load(), 8.0f),
+               "a click puts it back in its place, on, with its knobs as they were");
+
+        // Drag one down to the shelf.
+        auto& delay = window.pedal (Unit::delay);
+        delay.onDrag ({ delay.getX(), 700 });
+        snapshot (window, "-to-shelf");
+        check (engine.isOnBoard (Unit::delay), "nothing happens until it's dropped");
+        delay.onDrop();
+        check (! engine.isOnBoard (Unit::delay), "a pedal can be dragged to the shelf");
+
+        window.presets.load (Presets::emptyBoardName);
+        window.resized();
+        check (engine.board() == Units { Unit::amp }, "the empty board has just the amp");
+    }
+    {
+        MainComponent window (settings, nullptr);
+        auto& engine = window.engine;
+        check (engine.board() == Units { Unit::amp }, "an empty board stays empty after a restart");
+        snapshot (window, "-empty");
+
+        // Onto the board from the shelf, with real mouse events.
+        juce::Component& item = window.shelfItem (Unit::reverb);
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const juce::Point<float> grab (10.0f, 10.0f);
+        const auto event = [&] (juce::Point<float> position, bool moved)
+        {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent (source, position, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &item, &item, now, grab, now, 1, moved);
+        };
+        const auto target = juce::Point<int> (500, 280) - item.getPosition();
+        item.mouseDown (event (grab, false));
+        item.mouseDrag (event (target.toFloat(), true));
+        check (window.pedal (Unit::reverb).isVisible() && window.pedal (Unit::reverb).getBounds().contains (500, 280), "a pedal from the shelf follows the mouse");
+        item.mouseUp (event (target.toFloat(), true));
+        check (engine.board() == Units { Unit::reverb, Unit::amp } && engine.reverbOn.load(), "and lands where it's dropped, switched on");
+        item.mouseDown (event (grab, false));
+        item.mouseDrag (event (target.toFloat(), true));
+        item.mouseDrag (event (grab.translated (20.0f, 5.0f), true));
+        item.mouseUp (event (grab.translated (20.0f, 5.0f), true));
+        check (engine.board() == Units { Unit::amp }, "dropping it back on the shelf leaves it there");
+
+        for (auto unit : { Unit::fuzz, Unit::freeze, Unit::octave })
+            window.shelfItem (unit).onClick();
+        check (engine.board() == Units { Unit::octave, Unit::fuzz, Unit::amp, Unit::freeze }, "clicked pedals go in their usual order");
+        check (! engine.freezeOn.load(), "a freeze doesn't grab the sound when it's added");
+        engine.freezeOn = true;
+        window.pedal (Unit::freeze).sync();
+        window.pedal (Unit::freeze).remove.onClick();
+        check (! engine.freezeOn.load(), "and lets go when it's taken off");
+        window.keyPressed (juce::KeyPress ('6', {}, '6'));
+        window.boardUnit (Unit::amp).remove.onClick();
+        check (engine.board() == Units { Unit::octave, Unit::fuzz } && window.shelfItem (Unit::amp).isVisible(), "even the amp can go on the shelf");
+        window.shelfItem (Unit::amp).onClick();
+        check (engine.board() == Units { Unit::octave, Unit::fuzz, Unit::amp } && engine.ampOn.load(), "and comes back after the fuzz, switched on");
+        window.resized();
+        snapshot (window, "-small");
+        check (window.savePreset ("Small").isEmpty(), "a board can be saved");
+        window.presets.load ("Mine");
+        check (engine.board().size() == rack::Engine::numUnits, "a preset brings its whole board");
+        window.presets.load ("Small");
+        check (engine.board() == Units { Unit::octave, Unit::fuzz, Unit::amp }, "or its small one");
+    }
+}
+
+void testTempoStrip()
+{
+    using Unit = rack::Engine::Unit;
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    {
+        MainComponent window (settings, nullptr);
+        auto& engine = window.engine;
+        auto& strip = window.tempoStrip;
+        window.prepare (48000.0);
+        for (int i = 0; i < 5; ++i)
+            strip.tapAt (1000.0 + 750.0 * i);
+        check (juce::exactlyEqual (engine.tempoBpm.load(), 80.0f) && strip.number.getText() == "80", "tapping sets the tempo");
+        for (int i = 0; i < 5; ++i)
+            strip.tapAt (20000.0 + 1000.0 * i);
+        check (juce::exactlyEqual (engine.tempoBpm.load(), 60.0f), "also a slower one");
+        window.keyPressed (juce::KeyPress ('+', {}, '+'));
+        strip.number.setText ("72.5", juce::sendNotificationSync);
+        check (std::abs (engine.tempoBpm.load() - 72.5f) < 0.01f, "it can be typed");
+        strip.number.setText ("999", juce::sendNotificationSync);
+        check (juce::exactlyEqual (engine.tempoBpm.load(), 240.0f) && strip.number.getText() == "240", "within reason");
+        engine.tempoBpm = 120.0f;
+        strip.sync();
+
+        auto& time = *window.pedal (Unit::delay).knobs[0];
+        time.syncButton->onClick();
+        check (! engine.delayTiming.synced.load(), "a knob is free to begin with");
+        time.syncButton->setToggleState (true, juce::sendNotificationSync);
+        time.syncButton->onClick();
+        check (engine.delayTiming.synced.load() && time.slider.getTextFromValue (time.slider.getValue()) == "1/4", "480 ms follows 120 bpm as a quarter note");
+        time.slider.setValue (time.slider.getValueFromText ("1/8."), juce::sendNotificationSync);
+        check (std::abs (engine.delayTiming.seconds (engine.tempo()) - 0.375f) < 0.001f && juce::exactlyEqual (engine.delayMs.load(), 480.0f), "turning it picks another length");
+
+        strip.syncAll.onClick();
+        check (std::all_of (engine.timings.begin(), engine.timings.end(), [] (auto* t) { return t->synced.load(); }), "Sync all has everything follow");
+        check (window.pedal (Unit::superFreeze).knobs[0]->slider.getTextFromValue (window.pedal (Unit::superFreeze).knobs[0]->slider.getValue()).contains ("bars"), "in bars where that suits");
+
+        // Some layers for the picture
+        std::vector<float> in (24000), left (in), right (in);
+        for (size_t i = 0; i < in.size(); ++i)
+            in[i] = 0.2f * std::sin (0.03f * static_cast<float> (i));
+        engine.superHoldTiming.division = static_cast<float> (rack::twoBars);
+        window.pedal (Unit::freeze).footswitch->setToggleState (true, juce::sendNotification);
+        for (int i = 0; i < 9; ++i)
+        {
+            if (i % 2 == 0)
+                engine.triggerSuperFreeze();
+            engine.process (in.data(), left.data(), right.data(), static_cast<int> (in.size()));
+            window.refresh();
+        }
+        check (engine.superLayers.load() > 2, "layers pile up");
+        window.resized();
+        snapshot (window, "-tempo");
+        check (window.savePreset ("In time").isEmpty(), "a synced sound can be saved");
+        window.presets.load ("Doom");
+        check (! engine.delayTiming.synced.load() && juce::exactlyEqual (engine.tempoBpm.load(), 120.0f), "a preset brings its own sync, but not the tempo");
+        window.presets.load ("In time");
+        check (engine.delayTiming.synced.load() && juce::exactlyEqual (engine.delayTiming.division.load(), 4.0f), "and back again");
+        strip.syncAll.onClick();
+        check (! engine.delayTiming.synced.load() && juce::exactlyEqual (engine.delayMs.load(), 480.0f), "letting go of them all brings the old times back");
+    }
+    MainComponent window (settings, nullptr);
+    check (window.tempoStrip.number.getText() == "120", "the tempo is remembered");
+}
+
+/** Version 0.9.0 always had every pedal on the board. */
+void testBoardsFrom090()
+{
+    const auto open = [] (bool edited)
+    {
+        juce::TemporaryFile file;
+        juce::PropertiesFile settings (file.getFile(), {});
+        {
+            MainComponent window (settings, nullptr);
+            window.presets.load ("Doom");
+            if (edited)
+                window.engine.fuzzTone = 9.0f;
+        }
+        settings.removeValue ("board");
+        settings.setValue ("order", "gate sustain octave overdrive fuzz amp modulation superFreeze freeze delay reverb");
+        const auto window = std::make_unique<MainComponent> (settings, nullptr);
+        return std::pair { window->engine.board().size(), window->presets.isEdited() };
+    };
+    check (open (false) == std::pair { size_t { 5 }, false }, "a built-in preset that was in use gets its new board");
+    check (open (true) == std::pair { rack::Engine::numUnits, true }, "but a sound of your own keeps every pedal");
+}
+
+/** Version 0.11.0 saved the board without its rows. */
+void testBoardsFrom011()
+{
+    using Unit = rack::Engine::Unit;
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    settings.setValue ("board", "gate fuzz amp delay reverb");
+    settings.setValue ("preset", "Mine");
+    settings.setValue ("presets", "<PRESETS><PRESET name=\"Mine\"><VALUE id=\"board\" value=\"gate fuzz amp delay reverb\"/></PRESET></PRESETS>");
+    {
+        MainComponent window (settings, nullptr);
+        check (window.boardUnit (Unit::amp).getY() < window.pedal (Unit::delay).getY() && ! window.presets.isEdited(), "a board from 0.11.0 has its lower row after the amp");
+        for (auto unit : { Unit::gate, Unit::fuzz, Unit::amp, Unit::delay, Unit::reverb })
+            window.boardUnit (unit).remove.onClick();
+        check (window.engine.board().empty(), "a board can be cleared completely");
+        snapshot (window, "-nothing");
+    }
+    MainComponent window (settings, nullptr);
+    check (window.engine.board().empty(), "and stays that way after a restart");
 }
 
 void testPresetsFromBeforeSuperFreeze()
@@ -553,6 +762,7 @@ void testPresets()
             window.resized();
             snapshot (window, "-" + name);
         }
+        choose (window, "Drone");
         check (engine.reverbOn.load() && engine.reverbSeconds.load() > 15.0f, "Drone has a long reverb");
         check (juce::exactlyEqual (engine.outputDb.load(), -20.0f) && juce::exactlyEqual (engine.gateThresholdDb.load(), -50.0f),
                "presets leave the output level and gate threshold alone");
@@ -641,6 +851,10 @@ int main (int argc, char* argv[])
     testSettingsAreKept();
     testSteam();
     testRearranging();
+    testBuildingABoard();
+    testBoardsFrom090();
+    testBoardsFrom011();
+    testTempoStrip();
     testPresets();
     testPresetsFromBeforeSuperFreeze();
     testQuietInput();

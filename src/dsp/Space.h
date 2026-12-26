@@ -8,13 +8,13 @@ namespace rack
 class Delay
 {
 public:
-    static constexpr float longestMs = 1500.0f;
+    static constexpr float longestMs = 1500.0f, longestSyncedMs = 4000.0f; // half a bar at 30 bpm
 
     void prepare (double newRate)
     {
         rate = newRate;
         for (auto& l : lines)
-            l.prepare (static_cast<int> (0.001 * (longestMs + 20.0) * rate));
+            l.prepare (static_cast<int> (0.001 * (longestSyncedMs + 20.0) * rate));
         glide = static_cast<float> (1.0 - std::exp (-1.0 / (0.15 * rate)));
         for (auto& f : lows)
             f.set (90.0, rate);

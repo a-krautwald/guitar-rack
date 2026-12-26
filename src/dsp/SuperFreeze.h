@@ -48,6 +48,22 @@ public:
     }
 
     int layers() const { return static_cast<int> (std::count_if (held.begin(), held.end(), [] (const Held& h) { return h.alive; })); }
+    /** How long one of them still has, or nothing for an unused place. */
+    struct Left
+    {
+        float hold = 0.0f, fade = 0.0f;
+    };
+    Left left (std::size_t place) const
+    {
+        const auto& h = held[place];
+        if (! h.alive)
+            return {};
+        if (h.released)
+            return { 0.0f, std::max (0.0f, 0.5f - seconds (h.releasedAt)) };
+        const auto age = seconds (h.born);
+        return { std::max (0.0f, hold - age), std::clamp (hold + fade - age, 0.0f, fade) };
+    }
+
     bool isActive() const { return draining > 0; }
 
     Stereo process()

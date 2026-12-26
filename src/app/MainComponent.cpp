@@ -5,10 +5,14 @@ namespace
 using namespace look;
 using Unit = rack::Engine::Unit;
 const juce::Rectangle<int> inputStrip { 16, 64, 150, 772 }, outputStrip { 1434, 64, 150, 772 };
-constexpr int boardLeft = 182, boardWidth = 1236, pedalHeight = 268, pedalGap = 14;
-constexpr std::array<int, 2> rowTops { 288, 568 };
+const juce::Rectangle<int> tunerArea { 182, 56, 400, 84 }, tempoArea { 594, 56, 824, 84 }, shelf { 182, 850, 1236, 46 };
+const juce::Rectangle<int> board { 173, 150, 1254, 694 };
+constexpr int rowLeft = 214, rowWidth = 1172, pedalGap = 26; // the gaps show the cable between the pedals
+constexpr std::array<int, 2> rowTops { 160, 520 };
+constexpr int cableMargin = 16, betweenRows = 497; // where the cable goes back from the end of the upper row to the start of the lower one
+constexpr int shelfPitch = 105;
+constexpr float widestUnit = 90.0f; // of a pedal with plenty of room, for each knob
 const juce::Identifier knobKind { "knobKind" };
-const juce::Rectangle<int> board { boardLeft - 9, 280, boardWidth + 18, 564 };
 
 void log (const juce::String& message)
 {
@@ -95,33 +99,68 @@ juce::Label* RackLookAndFeel::createSliderTextBox (juce::Slider& slider)
 }
 
 //==============================================================================
+SyncButton::SyncButton (const juce::String& knobName, juce::Colour inkColour) : Button (knobName), ink (inkColour)
+{
+    setClickingTogglesState (true);
+    setTooltip ("Click to follow the tempo, and again to let go");
+}
+
+void SyncButton::paintButton (juce::Graphics& g, bool highlighted, bool)
+{
+    const auto on = getToggleState();
+    const auto font = look::label (15.5f);
+    const auto r = getLocalBounds().toFloat();
+    const auto noteWidth = r.getWidth() < 46.0f ? 0.0f : 9.0f; // on a crowded board the name needs the room
+    const auto textWidth = juce::jmin (juce::GlyphArrangement::getStringWidth (font, getName()) + 1.0f, r.getWidth() - noteWidth - 4.0f);
+    const auto pill = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), textWidth + noteWidth + 8.0f), 17.0f);
+    if (on || highlighted || hasKeyboardFocus (true))
+    {
+        g.setColour (on ? amber : ink.withAlpha (0.22f));
+        g.fillRoundedRectangle (pill, 4.0f);
+    }
+    if (hasKeyboardFocus (true))
+    {
+        g.setColour (ink);
+        g.drawRoundedRectangle (pill.reduced (0.5f), 4.0f, 1.2f);
+    }
+
+    const auto content = pill.withSizeKeepingCentre (textWidth + noteWidth, 17.0f);
+    g.setColour (on ? look::ink : ink);
+    g.setFont (font);
+    g.drawFittedText (getName(), content.withWidth (textWidth).toNearestInt(), juce::Justification::centred, 1, 0.65f);
+
+    if (noteWidth <= 0.0f)
+        return;
+
+    // A crotchet
+    g.setColour ((on ? look::ink : ink).withMultipliedAlpha (on || highlighted ? 1.0f : 0.6f));
+    const auto x = content.getRight() - 1.5f, y = content.getCentreY();
+    g.fillEllipse (x - 5.5f, y + 1.8f, 5.5f, 4.2f);
+    g.fillRect (x - 1.2f, y - 6.0f, 1.2f, 9.6f);
+}
+
 Knob::Knob (rack::Parameter& p, juce::Colour inkColour, Finish::Knob kind) : parameter (p)
 {
     slider.getProperties().set (knobKind, static_cast<int> (kind));
-    const juce::String unit (p.unit);
-    const auto whole = unit == " dB" || unit == " ms" || ! p.choices.empty();
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     slider.setColour (juce::Slider::textBoxTextColourId, inkColour);
     slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 18);
-    slider.setRange (p.min, p.max, whole ? 1.0 : 0.1);
-    slider.setNumDecimalPlacesToDisplay (whole ? 0 : 1);
-    slider.setTextValueSuffix (p.unit);
-    if (! p.choices.empty())
-    {
-        slider.textFromValueFunction = [&p] (double v) { return juce::String (p.choices[static_cast<size_t> (juce::roundToInt (v))]); };
-        slider.valueFromTextFunction = [&p] (const juce::String& typed)
-        {
-            for (size_t i = 0; i < p.choices.size(); ++i)
-                if (juce::String (p.choices[i]).startsWithIgnoreCase (typed.trim()))
-                    return static_cast<double> (i);
-            return static_cast<double> (p.load());
-        };
-        slider.updateText();
-    }
-    slider.setDoubleClickReturnValue (true, p.defaultValue);
     slider.setTitle (p.name);
-    slider.onValueChange = [this] { parameter = static_cast<float> (slider.getValue()); };
+    addAndMakeVisible (slider);
+
+    if (p.timing != nullptr)
+    {
+        syncButton = std::make_unique<SyncButton> (p.name, inkColour);
+        syncButton->onClick = [this]
+        {
+            parameter.timing->follow (syncButton->getToggleState(), tempo ? tempo() : rack::Tempo());
+            sync();
+        };
+        addAndMakeVisible (*syncButton);
+        sync();
+        return;
+    }
     sync();
 
     label.setText (p.name, juce::dontSendNotification);
@@ -130,15 +169,55 @@ Knob::Knob (rack::Parameter& p, juce::Colour inkColour, Finish::Knob kind) : par
     label.setJustificationType (juce::Justification::centred);
     label.setMinimumHorizontalScale (0.65f);
     label.setBorderSize ({});
-
-    addAndMakeVisible (slider);
     addAndMakeVisible (label);
+}
+
+void Knob::turn (rack::Parameter& p)
+{
+    if (std::exchange (turned, &p) == &p)
+        return;
+
+    slider.onValueChange = nullptr; // the old one stays as it is
+    const juce::String unit (p.unit);
+    const auto whole = unit == " dB" || unit == " ms" || ! p.choices.empty();
+    slider.textFromValueFunction = nullptr;
+    slider.valueFromTextFunction = nullptr;
+    slider.setRange (p.min, p.max, whole ? 1.0 : 0.1);
+    slider.setNumDecimalPlacesToDisplay (whole ? 0 : 1);
+    slider.setTextValueSuffix (p.unit);
+    if (! p.choices.empty())
+    {
+        slider.textFromValueFunction = [&p] (double v) { return juce::String (p.choices[static_cast<size_t> (juce::roundToInt (v))]); };
+        slider.valueFromTextFunction = [&p] (const juce::String& typed)
+        {
+            for (const auto exact : { true, false })
+                for (size_t i = 0; i < p.choices.size(); ++i)
+                    if (const juce::String choice (p.choices[i]); exact ? choice.equalsIgnoreCase (typed.trim()) : choice.startsWithIgnoreCase (typed.trim()))
+                        return static_cast<double> (i);
+            return static_cast<double> (p.load());
+        };
+    }
+    slider.setDoubleClickReturnValue (true, p.defaultValue);
+    slider.onValueChange = [this] { *turned = static_cast<float> (slider.getValue()); };
+}
+
+void Knob::sync()
+{
+    const auto synced = parameter.timing != nullptr && parameter.timing->synced.load();
+    turn (synced ? parameter.timing->division : parameter);
+    slider.setValue (turned->load(), juce::dontSendNotification);
+    slider.updateText();
+    if (syncButton != nullptr)
+        syncButton->setToggleState (synced, juce::dontSendNotification);
 }
 
 void Knob::resized()
 {
     auto r = getLocalBounds();
-    label.setBounds (r.removeFromTop (18));
+    const auto name = r.removeFromTop (18);
+    label.setBounds (name);
+    if (syncButton != nullptr)
+        syncButton->setBounds (name);
     slider.setBounds (r);
 }
 
@@ -278,9 +357,9 @@ void TunerPedal::paint (juce::Graphics& g)
     face.draw (g, getLocalBounds(), [] (int width, int height, float scale) { return paintTuner (width, height, scale); });
     footswitch.paintGlow (g);
 
-    const auto screen = getLocalBounds().reduced (20).withTrimmedBottom (3).withTrimmedRight (112).toFloat();
+    const auto screen = getLocalBounds().withTrimmedBottom (5).reduced (10).withTrimmedLeft (10).withTrimmedRight (158).toFloat();
     g.setColour (juce::Colour (0xff2a2622));
-    g.fillRoundedRectangle (screen.expanded (4.0f), 7.0f);
+    g.fillRoundedRectangle (screen.expanded (3.0f), 6.0f);
     g.setGradientFill ({ juce::Colour (0xff120d0b), screen.getTopLeft(), juce::Colour (0xff050404), screen.getBottomLeft(), false });
     g.fillRoundedRectangle (screen, 4.0f);
 
@@ -288,67 +367,104 @@ void TunerPedal::paint (juce::Graphics& g)
     const auto colour = inTune ? green : amber;
 
     // One bar for every 5 cents, with the centre bar meaning in tune.
-    auto scale = screen.reduced (14.0f, 0.0f).withTop (screen.getBottom() - 62.0f).withHeight (34.0f);
+    const auto scale = screen.withTrimmedLeft (84.0f).withTrimmedRight (8.0f).withTrimmedTop (7.0f).withHeight (32.0f);
     const auto step = scale.getWidth() / 21.0f;
     const auto active = reading ? juce::roundToInt (reading->cents / 5.0f) : 99;
     for (int i = -10; i <= 10; ++i)
     {
         const auto isCentre = i == 0;
         const auto lit = isCentre ? inTune : reading && ! inTune && (i == active || (active == 0 && i == (reading->cents > 0 ? 1 : -1)));
-        const auto height = isCentre ? 34.0f : i % 5 == 0 ? 26.0f : 18.0f;
+        const auto height = isCentre ? 32.0f : i % 5 == 0 ? 24.0f : 17.0f;
         g.setColour (lit ? colour : juce::Colour (0xff2c211b));
-        g.fillRoundedRectangle (juce::Rectangle<float> (step - 4.0f, height)
-                                    .withCentre ({ scale.getX() + step * (static_cast<float> (i) + 10.5f), scale.getCentreY() }), 2.0f);
+        g.fillRoundedRectangle (juce::Rectangle<float> (step - 2.5f, height)
+                                    .withCentre ({ scale.getX() + step * (static_cast<float> (i) + 10.5f), scale.getCentreY() }), 1.5f);
     }
 
     g.setFont (look::label (14.0f));
     g.setColour (dim);
-    auto captions = scale.withY (scale.getBottom() + 4.0f).withHeight (16.0f);
+    const auto captions = scale.withY (scale.getBottom() + 5.0f).withHeight (16.0f);
     g.drawText ("flat", captions, juce::Justification::left);
     g.drawText ("sharp", captions, juce::Justification::right);
 
-    const auto noteArea = screen.withHeight (108.0f);
+    const auto noteArea = screen.withWidth (84.0f);
     if (reading)
     {
-        g.setColour (colour);
-        g.setFont (look::label (92.0f));
-        g.drawText (juce::MidiMessage::getMidiNoteName (reading->midiNote, true, true, 4), noteArea, juce::Justification::centred);
-
-        g.setColour (dim);
         const auto cents = juce::roundToInt (reading->cents);
-        g.setFont (look::label (14.0f));
-        g.drawText (juce::String (reading->hz, 1) + " Hz   " + (cents > 0 ? "+" : "") + juce::String (cents) + " cents",
-                    captions, juce::Justification::centred);
+        g.drawText (juce::String (reading->hz, 1) + " Hz  " + (cents > 0 ? "+" : "") + juce::String (cents), captions, juce::Justification::centred);
+        g.setColour (colour);
+        g.setFont (look::label (62.0f));
+        g.drawText (juce::MidiMessage::getMidiNoteName (reading->midiNote, true, true, 4), noteArea, juce::Justification::centred);
     }
     else
     {
-        g.setColour (dim);
-        g.setFont (look::label (20.0f));
-        g.drawText ("Play a single string", noteArea, juce::Justification::centred);
+        g.setFont (look::label (15.0f));
+        g.drawFittedText ("Play a single string", noteArea.reduced (8.0f, 0.0f).toNearestInt(), juce::Justification::centred, 2);
     }
 
     g.setColour (ink);
-    g.setFont (look::title (34.0f));
-    const auto side = getLocalBounds().removeFromRight (128).withTrimmedRight (12);
-    g.drawText ("Tuner", side.withTop (16).withHeight (36), juce::Justification::centred);
+    g.setFont (look::title (29.0f));
+    const auto side = getLocalBounds().withLeft (getWidth() - 156).withRight (footswitch.getX() - 2);
+    g.drawText ("Tuner", side.withTop (8).withHeight (32), juce::Justification::centred);
     if (footswitch.getToggleState())
     {
-        drawTape (g, "Silenced", side.withTop (56).withHeight (36).toFloat().getCentre(), 110.0f, -2.0f);
+        drawTape (g, "Silenced", side.withTop (43).withHeight (28).toFloat().getCentre(), 84.0f, -2.0f);
         return;
     }
-    g.setFont (look::label (15.0f));
-    g.drawFittedText ("Step on it to silence the output", side.withTop (54).withHeight (38), juce::Justification::centredTop, 2, 1.0f);
+    g.setFont (look::label (14.0f));
+    g.drawFittedText ("Step on it for silence", side.withTop (40).withHeight (34), juce::Justification::centredTop, 2, 1.0f);
 }
 
 void TunerPedal::resized()
 {
-    footswitch.setBounds (getLocalBounds().removeFromRight (128).withTrimmedRight (12).withTop (getHeight() - 108).withHeight (90).withSizeKeepingCentre (74, 90));
+    footswitch.setBounds (getWidth() - 74, 3, 58, 72);
+}
+
+//==============================================================================
+RemoveButton::RemoveButton (const juce::String& pedalName) : Button ("Take " + pedalName + " off the board")
+{
+    setTooltip ("Take it off the board. Its knobs stay as they are");
+    setWantsKeyboardFocus (false); // the Delete key does the same
+}
+
+void RemoveButton::paintButton (juce::Graphics& g, bool highlighted, bool) { drawCross (g, getLocalBounds().toFloat().reduced (2.0f), highlighted); }
+
+BoardUnit::BoardUnit (Unit u, const juce::String& name) : Component (name), unit (u), remove (name) { addChildComponent (remove); } // appears with the mouse
+
+void BoardUnit::letBodyBeDragged()
+{
+    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    for (auto* c : getChildren())
+        c->setMouseCursor (juce::MouseCursor::NormalCursor);
+    remove.toFront (false);
+}
+
+void BoardUnit::mouseDown (const juce::MouseEvent& e) { grabbedAt = e.getPosition(); }
+
+void BoardUnit::mouseDrag (const juce::MouseEvent& e)
+{
+    dragging = dragging || e.getDistanceFromDragStart() > 5;
+    if (dragging && onDrag)
+        onDrag (e.getEventRelativeTo (getParentComponent()).getPosition() - grabbedAt);
+}
+
+void BoardUnit::mouseUp (const juce::MouseEvent&)
+{
+    if (std::exchange (dragging, false) && onDrop)
+        onDrop();
+}
+
+void BoardUnit::resized() { remove.setBounds (getWidth() - 25, 1, 24, 24); }
+
+void BoardUnit::sync()
+{
+    for (auto& k : knobs)
+        k->sync();
 }
 
 //==============================================================================
 Pedal::Pedal (Unit u, const juce::String& name, const juce::String& key, rack::Switch* onOff,
               std::initializer_list<rack::Parameter*> parameters)
-    : Component (name), unit (u), ink (finishFor (u).print.interpolatedWith (finishFor (u).body.getPerceivedBrightness() > 0.5f ? juce::Colours::black : juce::Colours::white, 0.3f))
+    : BoardUnit (u, name), ink (finishFor (u).print.interpolatedWith (finishFor (u).body.getPerceivedBrightness() > 0.5f ? juce::Colours::black : juce::Colours::white, 0.3f))
 {
     for (auto* p : parameters)
         addAndMakeVisible (*knobs.emplace_back (std::make_unique<Knob> (*p, ink, finishFor (unit).knob)));
@@ -357,24 +473,7 @@ Pedal::Pedal (Unit u, const juce::String& name, const juce::String& key, rack::S
         footswitch = std::make_unique<Footswitch> (*onOff, name, key);
         addAndMakeVisible (*footswitch);
     }
-    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
-    for (auto* c : getChildren())
-        c->setMouseCursor (juce::MouseCursor::NormalCursor);
-}
-
-void Pedal::mouseDown (const juce::MouseEvent& e) { grabbedAt = e.getPosition(); }
-
-void Pedal::mouseDrag (const juce::MouseEvent& e)
-{
-    dragging = dragging || e.getDistanceFromDragStart() > 5;
-    if (dragging && onDrag)
-        onDrag (e.getEventRelativeTo (getParentComponent()).getPosition() - grabbedAt);
-}
-
-void Pedal::mouseUp (const juce::MouseEvent&)
-{
-    if (std::exchange (dragging, false) && onDrop)
-        onDrop();
+    letBodyBeDragged();
 }
 
 void Pedal::setCaption (const juce::String& newCaption)
@@ -393,10 +492,16 @@ StompButton& Pedal::addStomp (const juce::String& name, const juce::String& tool
 
 float Pedal::widthNeeded() const { return static_cast<float> (knobs.size()) + (stomps.empty() ? 1.5f : 2.0f); }
 
+void Pedal::switchOn()
+{
+    // A freeze is the exception, since it would grab whatever is playing.
+    if (footswitch != nullptr && unit != Unit::freeze)
+        footswitch->setToggleState (true, juce::sendNotification);
+}
+
 void Pedal::sync()
 {
-    for (auto& k : knobs)
-        k->sync();
+    BoardUnit::sync();
     if (footswitch != nullptr)
         footswitch->sync();
 }
@@ -409,16 +514,16 @@ void Pedal::paint (juce::Graphics& g)
     if (footswitch != nullptr)
         footswitch->paintGlow (g);
 
-    const auto name = juce::Rectangle<int> (8, 200, getWidth() - 16, 34);
-    auto lettering = look::title (31.0f);
+    const auto name = juce::Rectangle<int> (8, 233, getWidth() - 16, 42);
+    auto lettering = look::title (38.0f);
     const auto width = juce::GlyphArrangement::getStringWidth (lettering, getName());
     if (width > static_cast<float> (name.getWidth()))
-        lettering = lettering.withHeight (31.0f * juce::jmax (0.45f, static_cast<float> (name.getWidth()) / width));
+        lettering = lettering.withHeight (38.0f * juce::jmax (0.35f, 0.96f * static_cast<float> (name.getWidth()) / width));
     g.setFont (lettering);
     g.setColour (ink.withMultipliedAlpha (on ? 1.0f : 0.75f));
     g.drawText (getName(), name, juce::Justification::centred, false);
 
-    const auto below = juce::Point<float> (static_cast<float> (getWidth()) * 0.5f, 244.0f);
+    const auto below = juce::Point<float> (static_cast<float> (getWidth()) * 0.5f, 288.0f);
     if (on && caption.isNotEmpty())
         drawTape (g, caption, below, static_cast<float> (getWidth()) - 34.0f, unit == Unit::freeze ? 1.3f : -1.3f);
     else if (! on)
@@ -430,10 +535,11 @@ void Pedal::paint (juce::Graphics& g)
 
 void Pedal::resized()
 {
+    BoardUnit::resized();
     const auto count = static_cast<int> (knobs.size());
-    const auto width = juce::jmin (90, (getWidth() - 12) / count);
+    const auto width = juce::jmin (104, (getWidth() - 12) / count);
     for (int i = 0; i < count; ++i)
-        knobs[static_cast<size_t> (i)]->setBounds (getWidth() / 2 - count * width / 2 + i * width, 9, width, 95);
+        knobs[static_cast<size_t> (i)]->setBounds (getWidth() / 2 - count * width / 2 + i * width, 9, width, 116);
     std::vector<juce::Component*> switches;
     if (footswitch != nullptr)
         switches.push_back (footswitch.get());
@@ -441,64 +547,116 @@ void Pedal::resized()
         switches.push_back (stomp.get());
 
     const auto total = static_cast<int> (switches.size());
-    const auto size = juce::jmin (74, (getWidth() - 12) / total);
+    const auto size = juce::jmin (92, (getWidth() - 12) / total);
     const auto gap = total > 1 ? juce::jmin (24, (getWidth() - 12 - total * size) / (total - 1)) : 0;
     auto x = (getWidth() - total * size - (total - 1) * gap) / 2;
     for (auto* c : switches)
     {
-        c->setBounds (x, 102, size, 90);
+        c->setBounds (x, 124, size, 112);
         x += size + gap;
     }
 }
 
 //==============================================================================
-AmpPanel::AmpPanel (rack::Engine& engine)
-    : ampSwitch (engine.ampOn, "Amp", "6"), cabinetSwitch (engine.cabinetOn, "Speaker cabinet", "7")
+ShelfItem::ShelfItem (BoardUnit& unit) : Button (unit.getName()), item (unit)
 {
-    for (auto* p : { &engine.ampGain, &engine.ampBass, &engine.ampMid, &engine.ampTreble, &engine.ampPresence, &engine.ampLevelDb })
+    setTooltip ("Click to put it on the board, or drag it to where you want it");
+    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+}
+
+void ShelfItem::paintButton (juce::Graphics& g, bool highlighted, bool)
+{
+    const auto area = getLocalBounds();
+    const auto box = area.withWidth (38).withSizeKeepingCentre (36, 35);
+    picture.draw (g, box, [this] (int width, int height, float scale)
+    {
+        // The real thing, seen from further away
+        const auto large = item.unit == Unit::amp ? paintAmp (300, pedalHeight, 1.0f, true) : paintPedal (item.unit, 310, pedalHeight - 24, 1.0f, true);
+        juce::Image small (juce::Image::ARGB, juce::roundToInt (static_cast<float> (width) * scale), juce::roundToInt (static_cast<float> (height) * scale), true, juce::SoftwareImageType());
+        juce::Graphics s (small);
+        s.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+        s.drawImage (large, small.getBounds().toFloat());
+        return small;
+    });
+    if (highlighted || hasKeyboardFocus (true))
+    {
+        g.setColour (amber);
+        g.drawRoundedRectangle (box.toFloat().expanded (1.0f), 4.0f, 2.0f);
+    }
+    g.setColour (highlighted ? juce::Colours::white : look::text);
+    g.setFont (look::label (16.0f));
+    g.drawFittedText (getName(), area.withTrimmedLeft (42), juce::Justification::centredLeft, 1, 0.7f);
+}
+
+void ShelfItem::mouseDrag (const juce::MouseEvent& e)
+{
+    dragging = dragging || e.getDistanceFromDragStart() > 5;
+    if (dragging && onDrag)
+        onDrag (e.getEventRelativeTo (getParentComponent()).getPosition());
+}
+
+void ShelfItem::mouseUp (const juce::MouseEvent& e)
+{
+    if (! std::exchange (dragging, false))
+    {
+        Button::mouseUp (e);
+        return;
+    }
+    setState (buttonNormal); // so that it doesn't count as a click
+    if (onDrop)
+        onDrop();
+}
+
+//==============================================================================
+AmpPanel::AmpPanel (rack::Engine& engine)
+    : BoardUnit (Unit::amp, "Amp"), ampSwitch (engine.ampOn, "Amp", "6"), cabinetSwitch (engine.cabinetOn, "Speaker cabinet", "7")
+{
+    for (auto* p : { &engine.ampGain, &engine.ampPresence, &engine.ampLevelDb, &engine.ampBass, &engine.ampMid, &engine.ampTreble })
         addAndMakeVisible (*knobs.emplace_back (std::make_unique<Knob> (*p, ink, Finish::Knob::black)));
     ampSwitch.isRocker = cabinetSwitch.isRocker = true;
     addAndMakeVisible (ampSwitch);
     addAndMakeVisible (cabinetSwitch);
+    letBodyBeDragged();
 }
 
 void AmpPanel::sync()
 {
-    for (auto& k : knobs)
-        k->sync();
+    BoardUnit::sync();
     ampSwitch.sync();
     cabinetSwitch.sync();
 }
 
+void AmpPanel::switchOn() { ampSwitch.setToggleState (true, juce::sendNotification); }
+
 void AmpPanel::paint (juce::Graphics& g)
 {
     const auto on = ampSwitch.getToggleState();
-    const auto plate = getLocalBounds().reduced (16).removeFromBottom (118);
-    const auto grille = this->grille();
-    faces[on ? 1 : 0].draw (g, getLocalBounds(), [on, grille, plate] (int width, int height, float scale) { return paintAmp (width, height, scale, on, grille, plate); });
+    faces[on ? 1 : 0].draw (g, getLocalBounds(), [on] (int width, int height, float scale) { return paintAmp (width, height, scale, on); }, isMoving && isMoving());
 
     // Name plate
-    const auto badge = juce::Rectangle<int> (92, 34).withPosition (grille.getX() + 14, grille.getY() + 10).toFloat();
+    const auto badge = juce::Rectangle<int> (62, 26).withPosition (grille().getX() + 6, grille().getY() + 6).toFloat();
     g.setGradientFill ({ juce::Colour (0xffd9d5cc), badge.getTopLeft(), juce::Colour (0xff8a867e), badge.getBottomRight(), false });
     g.fillRoundedRectangle (badge, 3.0f);
     g.setColour (juce::Colours::black.withAlpha (0.7f));
     g.drawRoundedRectangle (badge, 3.0f, 1.0f);
     g.setColour (ink);
-    g.setFont (look::title (28.0f));
+    g.setFont (look::title (22.0f));
     g.drawText ("Amp", badge, juce::Justification::centred);
 
     g.setFont (look::label (15.5f));
-    g.drawText ("Amp", ampSwitch.getX() - 20, plate.getY() + 7, ampSwitch.getWidth() + 40, 18, juce::Justification::centred);
-    g.drawText ("Cabinet", cabinetSwitch.getX() - 20, plate.getY() + 7, cabinetSwitch.getWidth() + 40, 18, juce::Justification::centred);
+    for (const auto* s : { &ampSwitch, &cabinetSwitch })
+        g.drawFittedText (s == &ampSwitch ? "Amp" : "Cabinet", s->getX() - 4, s->getY() - 14, s->getWidth() + 8, 18, juce::Justification::centred, 1, 0.65f);
 }
 
 void AmpPanel::resized()
 {
-    const auto plate = getLocalBounds().reduced (16).removeFromBottom (118);
+    BoardUnit::resized();
+    const auto plate = look::ampPlate (getLocalBounds()).reduced (4, 6);
+    const auto switches = juce::jlimit (44, 80, plate.getWidth() / 4), column = (plate.getWidth() - switches) / 3, row = plate.getHeight() / 2;
     for (size_t i = 0; i < knobs.size(); ++i)
-        knobs[i]->setBounds (plate.getX() + 16 + static_cast<int> (i) * 98, plate.getY() + 7, 92, 106);
-    ampSwitch.setBounds (plate.getRight() - 186, plate.getY() + 24, 74, 90);
-    cabinetSwitch.setBounds (plate.getRight() - 94, plate.getY() + 24, 74, 90);
+        knobs[i]->setBounds (plate.getX() + static_cast<int> (i % 3) * column, plate.getY() + static_cast<int> (i / 3) * row, column, row - 2);
+    ampSwitch.setBounds (plate.getRight() - switches, plate.getY() + 14, switches, row - 16);
+    cabinetSwitch.setBounds (plate.getRight() - switches, plate.getY() + row + 14, switches, row - 16);
 }
 
 //==============================================================================
@@ -554,17 +712,36 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     title.setColour (juce::Label::textColourId, bone);
     status.setFont (look::label (16.0f));
     status.setColour (juce::Label::textColourId, dim);
+    status.setJustificationType (juce::Justification::centredRight);
 
     for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &audioSettings, &fullScreen, &record, &openRecordings, &inputChoice, &outputChoice, &inputMeter,
-                                                             &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &ampPanel, &presetChoice, &savePresetButton })
+                                                             &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &tempoStrip, &presetChoice, &savePresetButton })
         addAndMakeVisible (c);
-    for (auto* p : pedals)
+    for (auto* p : units)
     {
         addAndMakeVisible (p);
         p->onDrag = [this, p] (juce::Point<int> topLeft) { drag (*p, topLeft); };
         p->onDrop = [this] { drop(); };
         p->isMoving = [this, p] { return animator.isAnimating (p); };
+        p->remove.onClick = [this, p] { takeOffBoard (*p); };
     }
+    for (size_t i = 0; i < units.size(); ++i)
+    {
+        auto& p = *units[i];
+        auto& item = *(shelfItems[i] = std::make_unique<ShelfItem> (p));
+        addChildComponent (item);
+        item.onClick = [this, &p] { addToBoard (p); };
+        item.onDrag = [this, &p] (juce::Point<int> mouse) { drag (p, mouse - juce::Point<int> (p.getWidth() / 2, pedalHeight / 2)); };
+        item.onDrop = [this] { drop(); };
+    }
+    for (auto* p : pedals)
+        for (auto& k : p->knobs)
+            k->tempo = [this] { return engine.tempo(); };
+    tempoStrip.onSyncChanged = [this]
+    {
+        for (auto* p : pedals)
+            p->sync();
+    };
     animator.addChangeListener (this);
     presetChoice.setTitle ("Preset");
     presetChoice.onChange = [this] { presetChosen(); };
@@ -657,52 +834,103 @@ MainComponent::~MainComponent()
 
 void MainComponent::paint (juce::Graphics& g)
 {
-    floor.draw (g, getLocalBounds(), [] (int width, int height, float) { return paintFloor (width, height, board, { inputStrip, outputStrip }); });
+    floor.draw (g, getLocalBounds(), [] (int width, int height, float) { return paintFloor (width, height, board, shelf, { inputStrip, outputStrip }); });
 
     g.setColour (bone);
     g.setFont (look::title (25.0f));
     g.drawText ("Input", inputStrip.withHeight (40), juce::Justification::centred);
     g.drawText ("Output", outputStrip.withHeight (40), juce::Justification::centred);
 
-    // The patch cable running behind the pedals, with a plug in every socket
+    const auto isAdding = dragged != nullptr && ! draggedToShelf;
     for (size_t row = 0; row < rows.size(); ++row)
     {
-        const auto y = static_cast<float> (rowTops[row] + 134);
-        const auto from = static_cast<float> (inputStrip.getRight()), to = static_cast<float> (outputStrip.getX());
-        g.setGradientFill ({ juce::Colour (0xff3d3a3b), from, y - 4.0f, juce::Colour (0xff060505), from, y + 4.0f, false });
-        g.fillRect (from, y - 4.0f, to - from, 8.0f);
-        const auto plug = [&] (float x)
-        {
-            const auto r = juce::Rectangle<float> (4.5f, 17.0f).withCentre ({ x, y });
-            g.setGradientFill ({ juce::Colour (0xffcbc7bf), r.getTopLeft(), juce::Colour (0xff4a4744), r.getBottomLeft(), false });
-            g.fillRoundedRectangle (r, 1.0f);
-        };
-        plug (from + 2.5f);
-        plug (to - 2.5f);
-        for (auto* p : rows[row])
-            if (p != dragged)
-            {
-                const auto place = animator.getComponentDestination (p).toFloat();
-                plug (place.getX() - 1.5f);
-                plug (place.getRight() + 1.5f);
-            }
-    }
-
-    for (size_t row = 0; row < rows.size(); ++row)
-    {
-        const auto isEmpty = rows[row].empty();
-        const auto isTarget = dragged != nullptr && std::find (rows[row].begin(), rows[row].end(), dragged) != rows[row].end();
-        if (! isEmpty && ! isTarget)
+        const auto isTarget = isAdding && std::find (rows[row].begin(), rows[row].end(), dragged) != rows[row].end();
+        if (! rows[row].empty() && ! isTarget)
             continue;
 
-        const auto space = (isTarget ? slot : juce::Rectangle<int> (boardLeft, rowTops[row], boardWidth, pedalHeight)).toFloat().reduced (2.0f);
+        const auto space = (isTarget ? slot : juce::Rectangle<int> (rowLeft, rowTops[row], rowWidth, pedalHeight)).toFloat().reduced (2.0f);
         g.setColour (stage.withAlpha (0.8f));
         g.fillRoundedRectangle (space, 10.0f);
         g.setColour (isTarget ? amber : dim.withAlpha (0.5f));
         g.drawRoundedRectangle (space, 10.0f, 2.0f);
+        g.setColour (isTarget ? amber : dim);
         g.setFont (look::label (18.0f));
-        g.drawFittedText (row == 0 ? "Before the amp" : "After the amp", space.toNearestInt().reduced (8), juce::Justification::centred, 2);
+        g.drawFittedText (isTarget ? "Here" : "Drag a pedal here, or click one on the shelf", space.toNearestInt().reduced (8).removeFromTop (90), juce::Justification::centred, 2);
     }
+    drawSignalPath (g);
+
+    g.setColour (bone);
+    g.setFont (look::title (25.0f));
+    g.drawText ("Shelf", shelf.withWidth (76), juce::Justification::centred);
+    if (dragged != nullptr)
+    {
+        g.setColour (draggedToShelf ? amber : dim.withAlpha (0.6f));
+        g.drawRoundedRectangle (shelf.toFloat().reduced (1.0f), 6.0f, 2.0f);
+    }
+    const auto numShelved = std::count_if (shelfItems.begin(), shelfItems.end(), [] (const auto& item) { return item->isVisible(); });
+    const auto hint = shelf.withTrimmedLeft (88 + shelfPitch * static_cast<int> (numShelved)).withTrimmedRight (8);
+    if (hint.getWidth() > 280)
+    {
+        g.setColour (dim);
+        g.setFont (look::label (16.0f));
+        g.drawFittedText (numShelved == 0 ? "Everything is on the board. Drag one here to take it off" : "Click a pedal to add it, or drag it to its place",
+                          hint, juce::Justification::centredLeft, 1, 1.0f);
+    }
+}
+
+/** From the input along the upper row, back between the rows, and along the lower row to the output. */
+juce::Path MainComponent::signalPath() const
+{
+    const auto from = static_cast<float> (inputStrip.getRight()), to = static_cast<float> (outputStrip.getX());
+    const auto upper = static_cast<float> (rowTops[0] + pedalHeight / 2), lower = static_cast<float> (rowTops[1] + pedalHeight / 2);
+    const auto left = static_cast<float> (rowLeft - cableMargin), right = static_cast<float> (rowLeft + rowWidth + cableMargin);
+
+    juce::Path cable;
+    cable.startNewSubPath (from, upper);
+    cable.lineTo (right, upper);
+    cable.lineTo (right, betweenRows);
+    cable.lineTo (left, betweenRows);
+    cable.lineTo (left, lower);
+    cable.lineTo (to, lower);
+    return cable.createPathWithRoundedCorners (16.0f);
+}
+
+void MainComponent::drawSignalPath (juce::Graphics& g) const
+{
+    drawCable (g, signalPath());
+
+    const auto from = static_cast<float> (inputStrip.getRight()), to = static_cast<float> (outputStrip.getX());
+    const auto left = static_cast<float> (rowLeft - cableMargin), right = static_cast<float> (rowLeft + rowWidth + cableMargin);
+    for (size_t row = 0; row < rows.size(); ++row)
+    {
+        const auto y = static_cast<float> (rowTops[row] + pedalHeight / 2);
+        auto x = row == 0 ? from : left;
+        if (row == 0)
+            drawPlug (g, { from + 2.5f, y });
+        for (const auto* p : rows[row])
+        {
+            // An arrow in every gap, on its way into what's next
+            const auto place = placeOf (*p);
+            if (row == 0 || p != rows[row].front() || place.getX() - x > 60.0f) // or it would sit on the bend
+                drawArrow (g, { 0.5f * (x + place.getX()), y }, 0.0f);
+            drawPlug (g, { place.getX() - 2.0f, y });
+            drawPlug (g, { place.getRight() + 2.0f, y });
+            x = place.getRight();
+        }
+        if (row == 0 && rows[row].empty())
+            drawArrow (g, { 0.5f * (left + right), y }, 0.0f);
+        if (row == 1)
+        {
+            drawArrow (g, { 0.5f * (x + to), y }, 0.0f);
+            drawPlug (g, { to - 2.5f, y });
+        }
+    }
+    constexpr auto pi = juce::MathConstants<float>::pi;
+    const auto halfRow = static_cast<float> (pedalHeight / 4);
+    drawArrow (g, { right, static_cast<float> (rowTops[0] + pedalHeight) - halfRow }, 0.5f * pi);
+    for (auto t : { 0.75f, 0.5f, 0.25f })
+        drawArrow (g, { left + t * (right - left), static_cast<float> (betweenRows) }, pi);
+    drawArrow (g, { left, static_cast<float> (rowTops[1]) + halfRow }, 0.5f * pi);
 }
 
 void MainComponent::resized()
@@ -715,9 +943,9 @@ void MainComponent::resized()
     presetChoice.setBounds (182, 16, 270, 28);
     savePresetButton.setBounds (460, 16, 70, 28);
     notice.setBounds (544, 10, noticeAction.getX() - 550, 40);
-    openRecordings.setBounds (getWidth() - 116, getHeight() - 40, 100, 28);
-    record.setBounds (getWidth() - 242, getHeight() - 40, 120, 28);
-    status.setBounds (12, getHeight() - 40, record.getX() - 24, 28);
+    status.setBounds (544, 16, audioSettings.getX() - 556, 28);
+    record.setBounds (outputStrip.getX(), 842, outputStrip.getWidth(), 25);
+    openRecordings.setBounds (outputStrip.getX(), 871, outputStrip.getWidth(), 25);
 
     auto in = inputStrip.reduced (14, 0).withTrimmedTop (38).withTrimmedBottom (14);
     inputChoice.setBounds (in.removeFromTop (28));
@@ -731,31 +959,53 @@ void MainComponent::resized()
     outputLevel.setBounds (out.removeFromBottom (134));
     outputMeter.setBounds (out.reduced (46, 12));
 
-    tunerPedal.setBounds (182, 64, 384, 212);
-    ampPanel.setBounds (580, 64, 838, 212);
-    steam.setBounds (ampPanel.getX(), 0, ampPanel.getWidth(), ampPanel.getY() + ampPanel.grille().getBottom());
+    tunerPedal.setBounds (tunerArea);
+    tempoStrip.setBounds (tempoArea);
     layOutPedals (false);
 }
 
 //==============================================================================
-Pedal& MainComponent::pedal (rack::Engine::Unit unit)
+BoardUnit& MainComponent::boardUnit (rack::Engine::Unit unit)
 {
-    return **std::find_if (pedals.begin(), pedals.end(), [unit] (auto* p) { return p->unit == unit; });
+    return **std::find_if (units.begin(), units.end(), [unit] (auto* p) { return p->unit == unit; });
 }
 
-/** The front row plays into the amp, and the back row comes after it. */
+Pedal& MainComponent::pedal (rack::Engine::Unit unit)
+{
+    jassert (unit != Unit::amp);
+    return static_cast<Pedal&> (boardUnit (unit));
+}
+
+/** Keeps the steam above the amp, wherever that is. */
+void MainComponent::placeSteam()
+{
+    const auto grille = ampPanel.grille() + ampPanel.getPosition();
+    steam.setBounds (grille.expanded (50, 0).withTop (juce::jmax (0, grille.getY() - 230)));
+}
+
+ShelfItem& MainComponent::shelfItem (rack::Engine::Unit unit)
+{
+    return **std::find_if (shelfItems.begin(), shelfItems.end(), [unit] (auto& item) { return item->item.unit == unit; });
+}
+
+/** Takes over which unit is where from the engine and the presets. */
 void MainComponent::fillRows()
 {
-    size_t row = 0;
     for (auto& r : rows)
         r.clear();
-    for (auto unit : engine.order())
-    {
-        if (unit == rack::Engine::Unit::amp)
-            row = 1;
-        else
-            rows[row].push_back (&pedal (unit));
-    }
+    const auto [onBoard, inUpperRow] = presets.board();
+    for (size_t i = 0; i < onBoard.size(); ++i)
+        rows[i < inUpperRow ? 0 : 1].push_back (&boardUnit (onBoard[i]));
+}
+
+bool MainComponent::isOnBoard (const BoardUnit& p) const
+{
+    return std::any_of (rows.begin(), rows.end(), [&p] (const auto& r) { return std::find (r.begin(), r.end(), &p) != r.end(); });
+}
+
+juce::Rectangle<float> MainComponent::placeOf (const BoardUnit& p) const
+{
+    return (&p == dragged ? slot : const_cast<juce::ComponentAnimator&> (animator).getComponentDestination (const_cast<BoardUnit*> (&p))).toFloat();
 }
 
 void MainComponent::layOutPedals (bool animate)
@@ -766,10 +1016,10 @@ void MainComponent::layOutPedals (bool animate)
         auto total = 0.0f;
         for (const auto* p : rows[row])
             total += p->widthNeeded();
-        const auto space = static_cast<float> (boardWidth - pedalGap * (static_cast<int> (rows[row].size()) - 1));
-        const auto unitWidth = juce::jmin (space / total, 80.0f);
+        const auto space = static_cast<float> (rowWidth - pedalGap * (static_cast<int> (rows[row].size()) - 1));
+        const auto unitWidth = juce::jmin (space / total, widestUnit);
 
-        auto x = static_cast<float> (boardLeft) + 0.5f * (space - unitWidth * total);
+        auto x = static_cast<float> (rowLeft) + 0.5f * (space - unitWidth * total);
         for (auto* p : rows[row])
         {
             const auto width = unitWidth * p->widthNeeded();
@@ -778,7 +1028,7 @@ void MainComponent::layOutPedals (bool animate)
             x += width + static_cast<float> (pedalGap);
             if (p == dragged)
                 slot = bounds;
-            else if (animate)
+            else if (animate && p->isVisible())
                 animator.animateComponent (p, bounds, 1.0f, 140, false, 1.0, 0.0);
             else
             {
@@ -787,10 +1037,27 @@ void MainComponent::layOutPedals (bool animate)
             }
         }
     }
+
+    // The rest are on the shelf.
+    auto x = shelf.getX() + 78;
+    for (auto* p : units)
+    {
+        const auto isHere = isOnBoard (*p);
+        if (! isHere && p != dragged)
+        {
+            animator.cancelAnimation (p, false);
+            p->setSize (juce::roundToInt (widestUnit * p->widthNeeded()), pedalHeight); // what it is when it's picked up
+        }
+        p->setVisible (isHere || p == dragged);
+        auto& item = shelfItem (p->unit);
+        item.setVisible (! isHere && p != dragged);
+        if (item.isVisible())
+            item.setBounds (std::exchange (x, x + shelfPitch), shelf.getY() + 1, shelfPitch - 4, shelf.getHeight() - 8);
+    }
     repaint();
 }
 
-void MainComponent::drag (Pedal& p, juce::Point<int> topLeft)
+void MainComponent::drag (BoardUnit& p, juce::Point<int> topLeft)
 {
     const auto isNew = dragged != &p;
     dragged = &p;
@@ -802,44 +1069,112 @@ void MainComponent::drag (Pedal& p, juce::Point<int> topLeft)
     }
     p.setTopLeftPosition (topLeft);
 
-    // It goes before the first pedal whose middle is further right than its own.
-    const auto centre = p.getBounds().getCentre();
-    const auto row = static_cast<size_t> (centre.y > (rowTops[0] + pedalHeight + rowTops[1]) / 2 ? 1 : 0);
     const auto before = rows;
+    const auto wasToShelf = draggedToShelf;
     for (auto& r : rows)
         std::erase (r, &p);
-    auto place = rows[row].begin();
-    while (place != rows[row].end() && animator.getComponentDestination (*place).getCentreX() < centre.x)
-        ++place;
-    rows[row].insert (place, &p);
 
-    if (isNew || rows != before)
+    // Down on the shelf it comes off the board. Otherwise it goes before the first pedal whose middle is further right than its own.
+    const auto centre = p.getBounds().getCentre();
+    draggedToShelf = centre.y > 790;
+    if (! draggedToShelf)
+    {
+        const auto row = static_cast<size_t> (centre.y > betweenRows ? 1 : 0);
+        auto place = rows[row].begin();
+        while (place != rows[row].end() && animator.getComponentDestination (*place).getCentreX() < centre.x)
+            ++place;
+        rows[row].insert (place, &p);
+    }
+
+    if (isNew || rows != before || wasToShelf != draggedToShelf)
         layOutPedals (true);
 }
 
 void MainComponent::drop()
 {
+    draggedToShelf = false;
     if (auto* p = std::exchange (dragged, nullptr))
+    {
         p->setAlpha (1.0f);
+        if (isOnBoard (*p))
+            switchOnIfNew (*p);
+    }
+    useRows();
+}
 
-    rack::Engine::Order order {};
-    size_t i = 0;
-    for (const auto* p : rows[0])
-        order[i++] = p->unit;
-    order[i++] = rack::Engine::Unit::amp;
-    for (const auto* p : rows[1])
-        order[i++] = p->unit;
-    engine.setOrder (order);
+/** Brings the engine in line with the board on the screen. */
+void MainComponent::useRows()
+{
+    std::vector<rack::Engine::Unit> onBoard;
+    for (const auto& r : rows)
+        for (const auto* p : r)
+            onBoard.push_back (p->unit);
+    presets.setBoard ({ onBoard, rows[0].size() });
+    if (! isOnBoard (freezePedal))
+        freezePedal.footswitch->setToggleState (false, juce::sendNotification); // it has let go
     layOutPedals (true);
 }
 
-/** Moves the pedal that has the keyboard focus, for those who don't use a mouse. */
+/** Someone who gets a pedal out wants to hear it. */
+void MainComponent::switchOnIfNew (BoardUnit& p)
+{
+    if (! engine.isOnBoard (p.unit))
+        p.switchOn();
+}
+
+void MainComponent::addToBoard (BoardUnit& p)
+{
+    if (isOnBoard (p))
+        return;
+    switchOnIfNew (p);
+
+    // Right after the nearest one that it usually follows, wherever that is
+    const auto& usual = rack::Engine::usualOrder;
+    const auto rank = [&usual] (Unit unit) { return std::find (usual.begin(), usual.end(), unit) - usual.begin(); };
+    size_t row = 0;
+    auto place = std::ptrdiff_t { 0 }, nearest = std::ptrdiff_t { -1 };
+    for (size_t r = 0; r < rows.size(); ++r)
+        for (size_t i = 0; i < rows[r].size(); ++i)
+            if (const auto other = rank (rows[r][i]->unit); other < rank (p.unit) && other > nearest)
+            {
+                nearest = other;
+                row = r;
+                place = static_cast<std::ptrdiff_t> (i) + 1;
+            }
+
+    // The start of the lower row is the same place in the chain as the end of the upper one, and tidier for what usually comes after the amp.
+    if (row == 0 && place == static_cast<std::ptrdiff_t> (rows[0].size()) && rank (p.unit) > rank (Unit::amp))
+    {
+        row = 1;
+        place = 0;
+    }
+    rows[row].insert (rows[row].begin() + place, &p);
+    useRows();
+    if (isShowing())
+        p.getChildComponent (0)->grabKeyboardFocus();
+}
+
+void MainComponent::takeOffBoard (BoardUnit& p)
+{
+    if (p.hasKeyboardFocus (true))
+        grabKeyboardFocus();
+    for (auto& r : rows)
+        std::erase (r, &p);
+    useRows();
+}
+
+/** Moves the pedal that has the keyboard focus, or takes it off the board, for those who don't use a mouse. */
 bool MainComponent::nudge (juce::KeyPress key)
 {
-    for (auto* p : pedals)
+    for (auto* p : units)
     {
         if (! p->hasKeyboardFocus (true))
             continue;
+        if (key.isKeyCode (juce::KeyPress::deleteKey))
+        {
+            takeOffBoard (*p);
+            return true;
+        }
 
         for (size_t row = 0; row < rows.size(); ++row)
         {
@@ -859,7 +1194,7 @@ bool MainComponent::nudge (juce::KeyPress key)
                 r.erase (found);
                 other.insert (other.begin() + index, p);
             }
-            drop();
+            useRows();
             return true;
         }
     }
@@ -870,9 +1205,8 @@ bool MainComponent::nudge (juce::KeyPress key)
 /** Brings everything on the board in line with the engine, after a preset or saved settings were loaded. */
 void MainComponent::showSound()
 {
-    for (auto* p : pedals)
+    for (auto* p : units)
         p->sync();
-    ampPanel.sync();
     fillRows();
     layOutPedals (isShowing());
 }
@@ -968,30 +1302,41 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         return true;
     }
 
-    if (key.getModifiers().isCtrlDown() && nudge (key))
+    if ((key.getModifiers().isCtrlDown() || key.isKeyCode (juce::KeyPress::deleteKey)) && nudge (key))
         return true;
 
+    // A pedal on the shelf can't be stepped on.
+    const auto step = [this] (Pedal& p)
+    {
+        if (isOnBoard (p))
+            p.footswitch->setToggleState (! p.footswitch->getToggleState(), juce::sendNotification);
+        return true;
+    };
     const auto toggle = [] (juce::Button& b) { b.setToggleState (! b.getToggleState(), juce::sendNotification); return true; };
 
     switch (juce::CharacterFunctions::toLowerCase (key.getTextCharacter()))
     {
-        case '1': return toggle (*gatePedal.footswitch);
-        case '2': return toggle (*sustainPedal.footswitch);
-        case '3': return toggle (*octavePedal.footswitch);
-        case '4': return toggle (*overdrivePedal.footswitch);
-        case '5': return toggle (*fuzzPedal.footswitch);
-        case '6': return toggle (ampPanel.ampSwitch);
-        case '7': return toggle (ampPanel.cabinetSwitch);
-        case '8': return toggle (*modulationPedal.footswitch);
+        case '1': return step (gatePedal);
+        case '2': return step (sustainPedal);
+        case '3': return step (octavePedal);
+        case '4': return step (overdrivePedal);
+        case '5': return step (fuzzPedal);
+        case '6': return isOnBoard (ampPanel) ? toggle (ampPanel.ampSwitch) : true;
+        case '7': return isOnBoard (ampPanel) ? toggle (ampPanel.cabinetSwitch) : true;
+        case '8': return step (modulationPedal);
         case ' ':
-        case 'f': return toggle (*freezePedal.footswitch);
+        case 'f': return step (freezePedal);
         case 'a': addToFreeze(); return true;
         case 's': engine.triggerSuperFreeze(); return true;
         case 'c': engine.clearSuperFreeze(); return true;
-        case 'd': return toggle (*delayPedal.footswitch);
-        case 'v': return toggle (*reverbPedal.footswitch);
+        case 'd': return step (delayPedal);
+        case 'v': return step (reverbPedal);
         case 't': return toggle (tunerPedal.footswitch);
-        case 'g': return toggle (*gatePedal.footswitch);
+        case 'g': return step (gatePedal);
+        case 'b': tempoStrip.tapAt (juce::Time::getMillisecondCounterHiRes()); return true;
+        case '+':
+        case '=': tempoStrip.changeTempo (1.0f); return true;
+        case '-': tempoStrip.changeTempo (-1.0f); return true;
         case 'm': return toggle (mute);
         case 'r': toggleRecording(); return true;
         default:  return false;
@@ -1001,6 +1346,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 /** With nothing frozen yet, this freezes the first layer. */
 void MainComponent::addToFreeze()
 {
+    if (! isOnBoard (freezePedal))
+        return;
     if (engine.freezeOn.load())
         engine.addToFreeze();
     else
@@ -1090,15 +1437,19 @@ void MainComponent::refresh()
         inputTicks = 0;
     }
     outputMeter.update (engine.takeOutputPeak());
+    placeSteam();
     if (const auto size = valveHeat.feed (engine.takeAmpDrive(), 1.0f / 30.0f); size > 0.0f)
     {
         // Out through the grille above one of the big valves in the middle
-        const auto grille = ampPanel.grille().toFloat().translated (0.0f, static_cast<float> (ampPanel.getY()));
+        const auto grille = ampPanel.grille().translated (ampPanel.getX() - steam.getX(), ampPanel.getY() - steam.getY()).toFloat();
         const auto spacing = grille.getWidth() / static_cast<float> (look::numValves);
-        const auto valve = juce::Random::getSystemRandom().nextInt (4) + 2;
+        const auto valve = juce::Random::getSystemRandom().nextInt (4) + 1;
         steam.puff (grille.withTrimmedTop (22.0f).withX (grille.getX() + spacing * static_cast<float> (valve)).withWidth (spacing), size);
     }
+    tempoStrip.show();
     steam.advance (1.0f / 30.0f);
+    for (auto* p : units)
+        p->remove.setVisible (dragged == nullptr && p->isMouseOver (true));
 
     if (devices != nullptr && devices->getCurrentAudioDevice() != nullptr && settingsWindow == nullptr
         && watchdog.shouldRestart (1.0 / 30.0, rate))
@@ -1403,7 +1754,7 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
     if (source == &animator)
     {
-        for (auto* p : pedals) // they've arrived, so draw them at their new size
+        for (auto* p : units) // they've arrived, so draw them at their new size
             p->repaint();
         return;
     }
@@ -1420,7 +1771,7 @@ void MainComponent::updateDeviceInfo()
 
     if (device == nullptr)
     {
-        status.setText (reopenState != nullptr ? juce::String() : "No soundcard. Plug it in and press Reconnect, or pick one in Audio settings.", juce::dontSendNotification);
+        status.setText ({}, juce::dontSendNotification);
         return;
     }
 
@@ -1490,7 +1841,7 @@ void MainComponent::updateNotice()
     else if (device == nullptr)
     {
         shownNotice = Notice::noSoundcard;
-        message = "No soundcard";
+        message = "No soundcard. Plug it in and press Reconnect, or pick one in Audio settings";
         action = "Reconnect";
     }
     else if (engine.muted.load())
@@ -1529,6 +1880,7 @@ void MainComponent::updateNotice()
     }
 
     notice.setText (message, juce::dontSendNotification);
+    status.setVisible (message.isEmpty()); // they share a place
     noticeAction.setButtonText (action);
     noticeAction.setVisible (action.isNotEmpty());
 }
@@ -1561,8 +1913,15 @@ void MainComponent::loadSettings()
 
     inputTrim.sync();
     outputLevel.sync();
-    if (const auto order = Presets::readOrder (settings.getValue ("order")))
-        engine.setOrder (*order);
+    tempoStrip.sync();
+    if (const auto saved = Presets::readBoard (settings.getValue ("board")))
+        presets.setBoard (*saved);
+    else
+    {
+        if (const auto old = Presets::readOldOrder (settings.getValue ("order")))
+            presets.setBoard (*old);
+        presets.upgradeBoard();
+    }
     showSound();
     updatePresets();
     mute.setToggleState (engine.muted.load(), juce::sendNotificationSync);
@@ -1575,7 +1934,7 @@ void MainComponent::saveSettings()
         settings.setValue (p->id, p->load());
     for (auto* p : engine.switches)
         settings.setValue (p->id, p->load());
-    settings.setValue ("order", Presets::describe (engine.order()));
+    settings.setValue ("board", Presets::describe (presets.board()));
     settings.setValue ("input", inputIndex.load());
 
     if (devices != nullptr && devices->getCurrentAudioDevice() != nullptr)

@@ -10,7 +10,9 @@
 #include "Space.h"
 #include "SuperFreeze.h"
 #include "Sustain.h"
+#include "Tempo.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -26,11 +28,15 @@ public:
     static constexpr Order usualOrder { Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::fuzz, Unit::amp,
                                         Unit::modulation, Unit::superFreeze, Unit::freeze, Unit::delay, Unit::reverb };
 
+    Parameter tempoBpm        { "tempo", "Tempo", " bpm", 30.0f, 240.0f, 80.0f };
+    Parameter beatsPerBar     { "beatsPerBar", "Beats in a bar", "", 2.0f, 7.0f, 4.0f };
+
     Parameter inputTrimDb     { "inputTrim", "Trim", " dB", -12.0f, 24.0f, 0.0f };
 
     Switch    gateOn          { "gateOn", true };
     Parameter gateThresholdDb { "gateThreshold", "Threshold", " dB", -80.0f, -20.0f, -60.0f };
     Parameter gateReleaseMs   { "gateRelease", "Release", " ms", 20.0f, 1000.0f, 200.0f };
+    Timing    gateTiming { gateReleaseMs, Timing::Kind::milliseconds, "gateSync", "gateDivision", sixteenth, quarter, eighth };
 
     Switch    sustainOn       { "sustainOn", false };
     Parameter sustainAmount   { "sustainAmount", "Sustain", "", 0.0f, 10.0f, 5.0f };
@@ -63,10 +69,12 @@ public:
     Switch    modulationOn    { "modulationOn", false };
     Parameter modulationType  { "modulationType", "Type", "", 0.0f, 2.0f, 0.0f, { "Chorus", "Phaser", "Tremolo" } };
     Parameter modulationSpeed { "modulationSpeed", "Speed", "", 0.0f, 10.0f, 4.0f };
+    Timing    modulationTiming { modulationSpeed, Timing::Kind::speed, "modulationSync", "modulationDivision", sixteenth, eightBars, quarter };
     Parameter modulationDepth { "modulationDepth", "Depth", "", 0.0f, 10.0f, 5.0f };
 
     Switch    delayOn         { "delayOn", false };
     Parameter delayMs         { "delayTime", "Time", " ms", 50.0f, Delay::longestMs, 480.0f };
+    Timing    delayTiming { delayMs, Timing::Kind::milliseconds, "delaySync", "delayDivision", sixteenth, half, quarter };
     Parameter delayRepeats    { "delayRepeats", "Repeats", "", 0.0f, 10.0f, 5.0f };
     Parameter delayTone       { "delayTone", "Tone", "", 0.0f, 10.0f, 4.0f };
     Parameter delayMix        { "delayMix", "Mix", "", 0.0f, 10.0f, 3.0f };
@@ -74,13 +82,17 @@ public:
     Switch    freezeOn        { "freezeOn", false }; // Not saved, since there'd be nothing to hold
     Parameter freezeLevelDb   { "freezeLevel", "Level", " dB", -24.0f, 6.0f, -6.0f };
     Parameter freezeFade      { "freezeFade", "Fade", " s", 0.0f, 10.0f, 1.0f };
+    Timing    freezeTiming { freezeFade, Timing::Kind::seconds, "freezeSync", "freezeDivision", sixteenth, fourBars, oneBar };
 
     Parameter superHold       { "superFreezeHold", "Hold", " s", 0.5f, 60.0f, 8.0f };
+    Timing    superHoldTiming { superHold, Timing::Kind::seconds, "superFreezeHoldSync", "superFreezeHoldDivision", quarter, sixteenBars, twoBars };
     Parameter superFade       { "superFreezeFade", "Fade", " s", 0.1f, 30.0f, 4.0f };
+    Timing    superFadeTiming { superFade, Timing::Kind::seconds, "superFreezeFadeSync", "superFreezeFadeDivision", quarter, eightBars, oneBar };
     Parameter superLevelDb    { "superFreezeLevel", "Level", " dB", -24.0f, 6.0f, -6.0f };
 
     Switch    reverbOn        { "reverbOn", false };
     Parameter reverbSeconds   { "reverbDecay", "Decay", " s", 1.0f, 30.0f, 8.0f };
+    Timing    reverbTiming { reverbSeconds, Timing::Kind::seconds, "reverbSync", "reverbDivision", half, fourBars, twoBars };
     Parameter reverbTone      { "reverbTone", "Tone", "", 0.0f, 10.0f, 4.0f };
     Parameter reverbMix       { "reverbMix", "Mix", "", 0.0f, 10.0f, 4.0f };
 
@@ -94,21 +106,35 @@ public:
         &overdriveDrive, &overdriveTone, &overdriveLevelDb, &fuzzAmount, &fuzzTone, &fuzzLevelDb,
         &ampGain, &ampBass, &ampMid, &ampTreble, &ampPresence, &ampLevelDb,
         &modulationType, &modulationSpeed, &modulationDepth, &delayMs, &delayRepeats, &delayTone, &delayMix,
-        &freezeLevelDb, &freezeFade, &superHold, &superFade, &superLevelDb, &reverbSeconds, &reverbTone, &reverbMix, &outputDb };
+        &freezeLevelDb, &freezeFade, &superHold, &superFade, &superLevelDb, &reverbSeconds, &reverbTone, &reverbMix, &outputDb,
+        &tempoBpm, &beatsPerBar, &gateTiming.division, &modulationTiming.division, &delayTiming.division, &freezeTiming.division, &superHoldTiming.division, &superFadeTiming.division, &reverbTiming.division };
     const std::vector<Switch*> switches {
         &gateOn, &sustainOn, &octaveOn, &overdriveOn, &fuzzOn, &ampOn, &cabinetOn,
-        &modulationOn, &delayOn, &reverbOn, &muted };
+        &modulationOn, &delayOn, &reverbOn, &muted,
+        &gateTiming.synced, &modulationTiming.synced, &delayTiming.synced, &freezeTiming.synced, &superHoldTiming.synced, &superFadeTiming.synced, &reverbTiming.synced };
+    const std::vector<Timing*> timings { &gateTiming, &modulationTiming, &delayTiming, &freezeTiming, &superHoldTiming, &superFadeTiming, &reverbTiming };
+
+    Tempo tempo() const { return { 60.0f / tempoBpm.load(), static_cast<int> (std::lround (beatsPerBar.load())), beat.load() }; }
+    /** Moves the count, for instance to 0 for the first beat of the first bar. */
+    void setBeat (double newBeat) { wantedBeat = newBeat; }
 
     std::atomic<bool> gateOpen { false };
 
     /** Layers the sound of the moment on top of what the freeze pedal holds. */
     void addToFreeze() { addRequested = true; }
     std::atomic<int> freezeLayers { 0 };
+    std::atomic<float> freezeSeconds { 0.0f }; // since it was stepped on
 
     /** Holds the sound of the moment as a new layer, which fades out by itself. */
     void triggerSuperFreeze() { superTriggered = true; }
     void clearSuperFreeze()   { superCleared = true; }
     std::atomic<int> superLayers { 0 };
+    /** How long each layer still has at full strength, and fading. Both 0 for an unused place. */
+    struct LayerLeft
+    {
+        std::atomic<float> hold { 0.0f }, fade { 0.0f };
+    };
+    std::array<LayerLeft, SuperFreeze::mostLayers> superLayersLeft;
     SampleFifo<32768> tunerFeed;
 
     /** The sound dips for a moment while the order changes. Every unit must be in it once, or it's ignored. */
@@ -119,13 +145,51 @@ public:
             seen |= static_cast<std::size_t> (unit) < numUnits ? 1u << static_cast<unsigned> (unit) : 0u;
         if (seen != (1u << numUnits) - 1)
             return false;
-        wantedOrder = pack (newOrder);
+        wanted = pack (newOrder) | (wanted.load() & ~orderBits);
         return true;
+    }
+
+    /** Puts these on the board, in this order. The rest stay on the shelf, where they're silent whatever their switch says.
+        Returns false, and changes nothing, if something is in the list twice. */
+    bool setBoard (const std::vector<Unit>& units)
+    {
+        std::uint64_t seen = 0;
+        for (auto unit : units)
+        {
+            if (static_cast<std::size_t> (unit) >= numUnits || (seen & bitOf (unit)) != 0)
+                return false;
+            seen |= bitOf (unit);
+        }
+        wanted = pack (withTheRest (units)) | seen;
+        return true;
+    }
+
+    /** What's on the board, in the order the signal passes through it. */
+    std::vector<Unit> board() const
+    {
+        std::vector<Unit> units;
+        for (auto unit : order())
+            if (isOnBoard (unit))
+                units.push_back (unit);
+        return units;
+    }
+
+    bool isOnBoard (Unit unit) const { return (wanted.load() & bitOf (unit)) != 0; }
+
+    /** Adds the units that are missing, each after the one it usually follows. */
+    static Order withTheRest (std::vector<Unit> units)
+    {
+        for (std::size_t i = 0; i < numUnits; ++i)
+            if (std::find (units.begin(), units.end(), usualOrder[i]) == units.end())
+                units.insert (i == 0 ? units.begin() : std::find (units.begin(), units.end(), usualOrder[i - 1]) + 1, usualOrder[i]);
+        Order o {};
+        std::copy_n (units.begin(), numUnits, o.begin());
+        return o;
     }
 
     Order order() const
     {
-        const auto packed = wantedOrder.load();
+        const auto packed = wanted.load();
         Order o {};
         for (std::size_t i = 0; i < numUnits; ++i)
             o[i] = static_cast<Unit> ((packed >> (4 * i)) & 15u);
@@ -167,12 +231,24 @@ public:
         for (int start = 0; start < numSamples; start += step)
         {
             const auto count = std::min (step, numSamples - start);
+            now = tempo();
+            if (const auto moved = wantedBeat.exchange (-1.0); moved >= 0.0)
+                now.beat = moved;
             updateSettings();
+            beat = now.beat + count / (static_cast<double> (rate) * static_cast<double> (now.beatSeconds));
+            if (frozen)
+                freezeSeconds = freezeSeconds.load() + static_cast<float> (count) / rate;
             processStep (in != nullptr ? in + start : nullptr, left != nullptr ? left + start : nullptr,
                          right != nullptr ? right + start : nullptr, count,
                          recordLeft != nullptr ? recordLeft + start : nullptr, recordRight != nullptr ? recordRight + start : nullptr);
         }
         gateOpen = gate.isOpen();
+        for (std::size_t i = 0; i < superLayersLeft.size(); ++i)
+        {
+            const auto layer = superFreeze.left (i);
+            superLayersLeft[i].hold = layer.hold;
+            superLayersLeft[i].fade = layer.fade;
+        }
     }
 
     /** Highest level since the last call. The input is measured before the trim, so it shows the soundcard's own level. */
@@ -192,7 +268,11 @@ public:
     }
 
 private:
-    /** Four bits a unit, the first one lowest, so that a whole order changes at once. */
+    static constexpr std::uint64_t orderBits = (std::uint64_t { 1 } << (4 * numUnits)) - 1;
+    static constexpr std::uint64_t bitOf (Unit unit) { return std::uint64_t { 1 } << (4 * numUnits + static_cast<std::size_t> (unit)); }
+    static constexpr std::uint64_t everything = ((std::uint64_t { 1 } << numUnits) - 1) << (4 * numUnits);
+
+    /** Four bits a unit, the first one lowest, so that a whole order changes at once. Above them, a bit for each unit that's on the board. */
     static constexpr std::uint64_t pack (const Order& o)
     {
         std::uint64_t packed = 0;
@@ -241,9 +321,8 @@ private:
     /** A setting that glides to its new value. */
     struct Glide
     {
-        float next (const Parameter& p)
+        float next (float target)
         {
-            const auto target = p.load();
             value = started ? value + 0.08f * (target - value) : target;
             started = true;
             return value;
@@ -267,8 +346,9 @@ private:
 
     void arrange()
     {
-        arranged = wantedOrder.load();
-        chain = order();
+        arranged = wanted.load() & orderBits;
+        for (std::size_t i = 0; i < numUnits; ++i)
+            chain[i] = static_cast<Unit> ((arranged >> (4 * i)) & 15u);
         numGroups = 0;
         auto open = false;
         for (const auto unit : chain)
@@ -297,30 +377,32 @@ private:
     {
         if (arrangeGain <= 0.0f)
             arrange();
-        rearranging = wantedOrder.load() != arranged;
+        const auto onBoard = wanted.load();
+        rearranging = (onBoard & orderBits) != arranged;
+        const auto uses = [onBoard] (Unit unit, const Switch& on) { return (onBoard & bitOf (unit)) != 0 && on.load(); };
 
         gate.setThreshold (gateThresholdDb.load());
-        gate.setRelease (gateReleaseMs.load());
+        gate.setRelease (1000.0f * gateTiming.seconds (now));
 
-        gateFade.set (gateOn.load());
-        if (sustainFade.set (sustainOn.load()))     sustain.reset();
-        if (octaveFade.set (octaveOn.load()))       octave.reset();
-        if (overdriveFade.set (overdriveOn.load())) overdrive.reset();
-        if (fuzzFade.set (fuzzOn.load()))           fuzz.reset();
-        if (ampFade.set (ampOn.load()))             amp.reset();
-        if (cabinetFade.set (cabinetOn.load()))     cabinet.reset();
+        gateFade.set (uses (Unit::gate, gateOn));
+        if (sustainFade.set (uses (Unit::sustain, sustainOn)))     sustain.reset();
+        if (octaveFade.set (uses (Unit::octave, octaveOn)))       octave.reset();
+        if (overdriveFade.set (uses (Unit::overdrive, overdriveOn))) overdrive.reset();
+        if (fuzzFade.set (uses (Unit::fuzz, fuzzOn)))           fuzz.reset();
+        if (ampFade.set (uses (Unit::amp, ampOn)))             amp.reset();
+        if (cabinetFade.set (uses (Unit::amp, cabinetOn)))     cabinet.reset();
 
         auto g = glides.begin();
-        const auto next = [&g] (const Parameter& p) { return (g++)->next (p); };
-        const auto s1 = next (sustainAmount), s2 = next (sustainLevelDb);
-        const auto o1 = next (octaveDry), o2 = next (octaveDown);
-        const auto d1 = next (overdriveDrive), d2 = next (overdriveTone), d3 = next (overdriveLevelDb);
-        const auto f1 = next (fuzzAmount), f2 = next (fuzzTone), f3 = next (fuzzLevelDb);
-        const auto a1 = next (ampGain), a2 = next (ampBass), a3 = next (ampMid), a4 = next (ampTreble), a5 = next (ampPresence), a6 = next (ampLevelDb);
-        const auto m1 = next (modulationSpeed), m2 = next (modulationDepth);
-        const auto e1 = next (delayMs), e2 = next (delayRepeats), e3 = next (delayTone), e4 = next (delayMix);
-        const auto r1 = next (reverbSeconds), r2 = next (reverbTone), r3 = next (reverbMix);
-        const auto z1 = next (freezeLevelDb), z2 = next (superLevelDb);
+        const auto next = [&g] (float target) { return (g++)->next (target); };
+        const auto s1 = next (sustainAmount.load()), s2 = next (sustainLevelDb.load());
+        const auto o1 = next (octaveDry.load()), o2 = next (octaveDown.load());
+        const auto d1 = next (overdriveDrive.load()), d2 = next (overdriveTone.load()), d3 = next (overdriveLevelDb.load());
+        const auto f1 = next (fuzzAmount.load()), f2 = next (fuzzTone.load()), f3 = next (fuzzLevelDb.load());
+        const auto a1 = next (ampGain.load()), a2 = next (ampBass.load()), a3 = next (ampMid.load()), a4 = next (ampTreble.load()), a5 = next (ampPresence.load()), a6 = next (ampLevelDb.load());
+        const auto m1 = next (modulationSpeed.load()), m2 = next (modulationDepth.load());
+        const auto e1 = next (1000.0f * delayTiming.seconds (now)), e2 = next (delayRepeats.load()), e3 = next (delayTone.load()), e4 = next (delayMix.load());
+        const auto r1 = next (reverbTiming.seconds (now)), r2 = next (reverbTone.load()), r3 = next (reverbMix.load());
+        const auto z1 = next (freezeLevelDb.load()), z2 = next (superLevelDb.load());
 
         if (sustainFade.isActive())   sustain.set (s1, s2);
         if (octaveFade.isActive())    octave.set (0.1f * o1, 0.1f * o2);
@@ -328,13 +410,20 @@ private:
         if (fuzzFade.isActive())      fuzz.set (f1, f2, f3);
         if (ampFade.isActive())       amp.set (a1, a2, a3, a4, a5, a6);
 
-        if (modulationFade.set (modulationOn.load())) modulation.reset();
+        if (modulationFade.set (uses (Unit::modulation, modulationOn))) modulation.reset();
         if (modulationFade.isActive())
+        {
             modulation.set (static_cast<Modulation::Type> (std::lround (modulationType.load())), m1, m2);
+            if (modulationTiming.synced.load())
+            {
+                const auto cycle = static_cast<double> (modulationTiming.beats (now.beatsPerBar));
+                modulation.follow (cycle * static_cast<double> (now.beatSeconds), now.beat / cycle);
+            }
+        }
 
         // These two fade their input, not their output, so that they ring on when switched off.
-        delayFade.set (delayOn.load());
-        reverbFade.set (reverbOn.load());
+        delayFade.set (uses (Unit::delay, delayOn));
+        reverbFade.set (uses (Unit::reverb, reverbOn));
         const auto delayStarts = delayTail.set (delayFade.isActive());
         if (delayTail.isActive())
             delay.set (e1, e2, e3);
@@ -348,26 +437,28 @@ private:
         reverbWet = 0.1f * r3;
 
         freezeGain = toGain (z1);
-        const auto hold = freezeOn.load();
+        const auto hold = uses (Unit::freeze, freezeOn);
         if (hold && ! frozen)
         {
             if (freezeLevel <= 0.0f)
                 freeze.reset();
             freeze.capture();
+            freezeSeconds = 0.0f;
         }
         if (addRequested.exchange (false) && hold && frozen)
             freeze.add();
         frozen = hold;
 
         superGain = toGain (z2);
-        superFreeze.set (superHold.load(), superFade.load());
-        if (superCleared.exchange (false))
+        superFreeze.set (superHoldTiming.seconds (now), superFadeTiming.seconds (now));
+        const auto superIsHere = (onBoard & bitOf (Unit::superFreeze)) != 0;
+        if (superCleared.exchange (false) || ! superIsHere)
             superFreeze.release();
-        if (superTriggered.exchange (false))
+        if (superTriggered.exchange (false) && superIsHere)
             superFreeze.trigger();
         superLayers = superFreeze.layers();
         freezeLayers = hold ? freeze.layers() : 0;
-        freezeStep = 1.0f / (std::max (0.05f, freezeFade.load()) * rate);
+        freezeStep = 1.0f / (std::max (0.05f, freezeTiming.seconds (now)) * rate);
     }
 
     void processStep (const float* in, float* left, float* right, int numSamples, float* recordLeft, float* recordRight)
@@ -591,13 +682,15 @@ private:
     Order chain = usualOrder;
     std::array<DirtGroup, 3> groups;
     std::size_t numGroups = 0;
-    std::atomic<std::uint64_t> wantedOrder { pack (usualOrder) };
+    std::atomic<std::uint64_t> wanted { pack (usualOrder) | everything };
     std::uint64_t arranged = 0;
     bool rearranging = false;
     float arrangeGain = 1.0f;
     std::array<Glide, 27> glides;
     std::atomic<bool> addRequested { false }, superTriggered { false }, superCleared { false };
     bool frozen = false;
+    Tempo now;
+    std::atomic<double> beat { 0.0 }, wantedBeat { -1.0 };
     float rate = 44100.0f, freezeLevel = 0.0f, freezeGain = 1.0f, superGain = 1.0f, freezeStep = 0.0f, delayWet = 0.0f, reverbWet = 0.0f;
     float smoothing = 0.0f, fadeStep = 0.0f, trim = 0.0f, output = 0.0f;
     std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f }, ampDrive { 0.0f };

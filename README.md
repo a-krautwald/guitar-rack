@@ -4,7 +4,7 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
-Version 0.9.0 has these, in the order the signal passes through them until you move them:
+Version 0.12.0 has these, in the order the signal usually passes through them:
 
 | Pedal | What it does |
 | --- | --- |
@@ -25,11 +25,30 @@ Version 0.9.0 has these, in the order the signal passes through them until you m
 
 ## The board
 
-Drag a pedal by its body to move it. A pedal that's bypassed is dimmed, and its light is off. The upper row plays into the amp, and the lower row comes after it. Order matters: a reverb before the fuzz turns into a roaring wash, and after the amp it's a room. The octave, overdrive, fuzz and amp have a single input, so a stereo sound becomes mono when it passes through them. With the keyboard, tab to a pedal and use Ctrl and the arrow keys.
+Follow the red cable: from the guitar input along the upper row, back, and along the lower row to the output. The arrows show the way.
+
+- **Add a pedal:** click it on the shelf at the bottom and it goes to its usual place, or drag it to where you want it.
+- **Move a pedal:** drag it by its body, anywhere in either row. The amp and its cabinet move the same way.
+- **Take one off:** point at it and press the cross in its corner, or drag it down to the shelf. Its knobs stay as they are for the next time.
+- **Start from nothing:** pick **Empty board** from the presets.
+
+A pedal that's bypassed is dimmed, and its light is off. Order matters: a reverb before the fuzz or the amp turns into a roaring wash, and after them it's a room. Without the amp and cabinet a fuzz sounds thin and fizzy. The octave, overdrive, fuzz and amp have a single input, so a stereo sound becomes mono when it passes through them.
+
+With the keyboard, tab to a pedal and use Ctrl and the arrow keys to move it, or Delete to take it off. Enter adds a pedal from the shelf.
+
+## Tempo
+
+The strip at the top has the master tempo. Drag the number up or down, double-click to type it, or tap it with **Tap** or the B key. The first tap starts a new bar, and so does a click on the beats.
+
+A knob that sets a time or a speed has a small note next to its name. Click the name and the knob follows the tempo, in beats and bars: 1/8. is a dotted eighth, and 1/8T a triplet. Click it again to go back to the time it had. **Sync all** does this for every pedal at once. It works for the delay's time, the modulation's speed, the reverb's decay, the gate's release, and how long the freeze pedals hold and fade. A synced tremolo is at its loudest on the beat.
+
+To the right are the sounds being held: how long the freeze has been on, and a bar for each super freeze layer with the time it has left. The slope is its fade.
+
+Presets remember which knobs follow the tempo, but leave the tempo itself alone.
 
 ## Presets
 
-Pick one at the top of the window: **Doom**, **Atmospheric black metal** or **Drone**. **Save** keeps the current sound as a preset of your own, including the order of the pedals. Presets leave the input trim, gate threshold, output level and mute alone, since those belong to your guitar and room. If you load a preset without saving your changes, they're kept under **Last unsaved sound**.
+Pick one at the top of the window: **Doom**, **Atmospheric black metal** or **Drone**, each with only the pedals it uses, or **Empty board**. **Save** keeps the current sound as a preset of your own, including the pedals on the board and their order. Presets leave the input trim, gate threshold, output level and mute alone, since those belong to your guitar and room. If you load a preset without saving your changes, they're kept under **Last unsaved sound**.
 
 ![The Atmospheric black metal preset, with the pedals it uses lit and the rest dimmed](docs/screenshots/preset.jpg)
 
@@ -43,7 +62,7 @@ These steps are for a Steinberg UR22C. Other soundcards with an ASIO driver work
 4. Turn your headphones or speakers down, then start Guitar Rack.
 5. Play hard and raise input gain 2 until the input meter sits in the amber without the red light coming on.
 
-The app uses the soundcard's own ASIO driver when it finds one, because Windows audio adds delay. The line at the bottom shows which is in use. If you hear nothing, check for a message at the top of the window: the app starts muted when it has to use Windows audio, in case that's a microphone next to speakers.
+The app uses the soundcard's own ASIO driver when it finds one, because Windows audio adds delay. The line at the top shows which is in use. If you hear nothing, check for a message at the top of the window: the app starts muted when it has to use Windows audio, in case that's a microphone next to speakers.
 
 If there's a noticeable delay, close other audio software and lower the buffer size in the driver's own settings. Open them with **Driver settings** at the top of the window, or **Control Panel** in Audio settings. Try 256 samples, then 128, and go back up if you hear crackling. Leave the buffer size in Audio settings alone: some drivers reset repeatedly when an app asks for a different size from their own.
 
@@ -52,13 +71,15 @@ If something goes wrong with the soundcard, the details are in `%APPDATA%\Guitar
 | Key | Action |
 | --- | --- |
 | T | Tuner pedal: silences the output while you tune |
-| 1 to 5 | Noise gate, sustain, octave, overdrive, fuzz, wherever they are on the board |
+| 1 to 5 | Noise gate, sustain, octave, overdrive, fuzz, wherever they are on the board. The keys do nothing for a pedal on the shelf |
 | 6, 7 | Amp, cabinet |
 | 8 | Modulation |
 | F or Space | Freeze |
 | A | Add a layer to the freeze |
 | S, C | Super freeze: hold a new layer, let go of them all |
 | D, V | Delay, reverb |
+| B | Tap the tempo |
+| +, - | Faster, slower |
 | M | Mute |
 | R | Start or stop recording |
 | F11 | Switch between full screen and a window |
