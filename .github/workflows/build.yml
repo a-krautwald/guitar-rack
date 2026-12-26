@@ -1,0 +1,56 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DGUITAR_RACK_BUILD_APP=OFF -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64
+      - name: Build
+        run: cmake --build build --config Release --parallel --target GuitarRack dsp_tests ui_snapshot
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Check that the app starts and stays open
+        shell: pwsh
+        run: |
+          $app = Start-Process "build/GuitarRack_artefacts/Release/Guitar Rack.exe" -PassThru
+          Start-Sleep -Seconds 8
+          if ($app.HasExited) { throw "The app closed with code $($app.ExitCode)" }
+          $app.Refresh()
+          "Window title: $($app.MainWindowTitle)"
+          $app.CloseMainWindow() | Out-Null
+          if (-not $app.WaitForExit(10000)) { throw "The app did not close" }
+          "Exit code: $($app.ExitCode)"
+          New-Item -ItemType Directory dist | Out-Null
+          $snapshot = Start-Process "build/ui_snapshot_artefacts/Release/ui_snapshot.exe" "dist/window.png" -Wait -PassThru -NoNewWindow
+          if ($snapshot.ExitCode -ne 0) { throw "Snapshot failed" }
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory package | Out-Null
+          Copy-Item "build/GuitarRack_artefacts/Release/Guitar Rack.exe", LICENSE, README.md package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GuitarRack-windows-x64
+          path: package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: window-snapshot
+          path: dist

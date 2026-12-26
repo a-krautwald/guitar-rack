@@ -1,2 +1,48 @@
-# guitar-rack
-Guitar pedal board for Windows, voiced for doom, atmospheric black metal and drone
+# Guitar Rack
+
+A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
+
+Version 0.1.0 passes a clean guitar through, with a tuner and a noise gate. Planned next: octave, overdrive, fuzz and sustain with a basic amp and speaker, then long reverb, delay, modulation and freeze, then a board you can rearrange with presets.
+
+## Setting up
+
+These steps are for a Steinberg UR22C. Other soundcards with an ASIO driver work the same way.
+
+1. Install the Yamaha Steinberg USB Driver.
+2. Plug the guitar into input 2 and turn on the HI-Z switch. The switch only applies to input 2.
+3. Turn the MIX knob fully to DAW. Otherwise you hear the dry guitar on top of the processed one.
+4. Turn your headphones or speakers down, then start Guitar Rack.
+5. Play hard and raise input gain 2 until the input meter sits in the amber without the red light coming on.
+
+If there's a noticeable delay, open **Audio settings** and choose a smaller buffer. 128 samples is a good start. Go back up if you hear crackling.
+
+| Key | Action |
+| --- | --- |
+| T | Tuner pedal: silences the output while you tune |
+| G | Noise gate on or off |
+| M | Mute |
+
+Double-click a knob to reset it.
+
+## Building
+
+You need Visual Studio with the C++ workload, and CMake 3.22 or later. JUCE is downloaded for you.
+
+```
+cmake -S . -B build -A x64
+cmake --build build --config Release --target GuitarRack
+```
+
+The signal processing in `src/dsp` doesn't depend on JUCE. To build only its tests, on any system:
+
+```
+cmake -S . -B build-dsp -DGUITAR_RACK_BUILD_APP=OFF
+cmake --build build-dsp
+ctest --test-dir build-dsp
+```
+
+## Licence
+
+Copyright (C) 2026 Krautwald. Licensed under the [GNU Affero General Public License v3](LICENSE).
+
+It uses [JUCE](https://juce.com) under the AGPLv3 and the Steinberg ASIO headers bundled with JUCE under the GPLv3. ASIO is a trademark and software of Steinberg Media Technologies GmbH.
