@@ -10,14 +10,21 @@
 #include "Space.h"
 #include "Sustain.h"
 
+#include <cstdint>
 #include <vector>
 
 namespace rack
 {
-/** Everything between the guitar input and the speakers, in signal order. */
+/** Everything between the guitar input and the speakers. The pedals and the amp can go in any order. */
 class Engine
 {
 public:
+    enum class Unit { gate, sustain, octave, overdrive, fuzz, amp, modulation, freeze, delay, reverb };
+    static constexpr std::size_t numUnits = 10;
+    using Order = std::array<Unit, numUnits>;
+    static constexpr Order usualOrder { Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::fuzz, Unit::amp,
+                                        Unit::modulation, Unit::freeze, Unit::delay, Unit::reverb };
+
     Parameter inputTrimDb     { "inputTrim", "Trim", " dB", -12.0f, 24.0f, 0.0f };
 
     Switch    gateOn          { "gateOn", true };
@@ -48,9 +55,10 @@ public:
     Parameter ampMid          { "ampMid", "Mid", "", 0.0f, 10.0f, 5.0f };
     Parameter ampTreble       { "ampTreble", "Treble", "", 0.0f, 10.0f, 5.0f };
     Parameter ampPresence     { "ampPresence", "Presence", "", 0.0f, 10.0f, 5.0f };
+    Parameter ampLevelDb      { "ampLevel", "Level", " dB", -12.0f, 12.0f, 0.0f };
     Switch    cabinetOn       { "cabinetOn", true };
 
-    // From here on the sound is stereo.
+    // These make the sound stereo. The octave, distortions and amp have a single input, as real ones do.
     Switch    modulationOn    { "modulationOn", false };
     Parameter modulationType  { "modulationType", "Type", "", 0.0f, 2.0f, 0.0f, { "Chorus", "Phaser", "Tremolo" } };
     Parameter modulationSpeed { "modulationSpeed", "Speed", "", 0.0f, 10.0f, 4.0f };
@@ -79,7 +87,7 @@ public:
     const std::vector<Parameter*> parameters {
         &inputTrimDb, &gateThresholdDb, &gateReleaseMs, &sustainAmount, &sustainLevelDb, &octaveDown, &octaveDry,
         &overdriveDrive, &overdriveTone, &overdriveLevelDb, &fuzzAmount, &fuzzTone, &fuzzLevelDb,
-        &ampGain, &ampBass, &ampMid, &ampTreble, &ampPresence,
+        &ampGain, &ampBass, &ampMid, &ampTreble, &ampPresence, &ampLevelDb,
         &modulationType, &modulationSpeed, &modulationDepth, &delayMs, &delayRepeats, &delayTone, &delayMix,
         &freezeLevelDb, &freezeFade, &reverbSeconds, &reverbTone, &reverbMix, &outputDb };
     const std::vector<Switch*> switches {
@@ -89,14 +97,40 @@ public:
     std::atomic<bool> gateOpen { false };
     SampleFifo<32768> tunerFeed;
 
+    /** The sound dips for a moment while the order changes. Every unit must be in it once, or it's ignored. */
+    bool setOrder (const Order& newOrder)
+    {
+        std::uint64_t packed = 0;
+        unsigned seen = 0;
+        for (std::size_t i = 0; i < numUnits; ++i)
+        {
+            const auto unit = static_cast<unsigned> (newOrder[i]);
+            seen |= unit < numUnits ? 1u << unit : 0u;
+            packed |= static_cast<std::uint64_t> (unit & 15u) << (4 * i);
+        }
+        if (seen != (1u << numUnits) - 1)
+            return false;
+        wantedOrder = packed;
+        return true;
+    }
+
+    Order order() const
+    {
+        const auto packed = wantedOrder.load();
+        Order o {};
+        for (std::size_t i = 0; i < numUnits; ++i)
+            o[i] = static_cast<Unit> ((packed >> (4 * i)) & 15u);
+        return o;
+    }
+
     void prepare (double sampleRate)
     {
         gate.prepare (sampleRate);
-        hiss.prepare (sampleRate);
+        for (auto& h : hiss)
+            h.prepare (sampleRate);
         sustain.prepare (sampleRate);
         octave.prepare (sampleRate);
         cabinet.prepare (sampleRate);
-        oversampler.reset();
         overdrive.prepare (4.0 * sampleRate);
         fuzz.prepare (4.0 * sampleRate);
         amp.prepare (4.0 * sampleRate);
@@ -112,13 +146,14 @@ public:
         smoothing = static_cast<float> (1.0 - std::exp (-1.0 / (0.01 * sampleRate)));
         fadeStep = static_cast<float> (1.0 / (0.008 * sampleRate));
         trim = output = 0.0f; // fades in
+        arrange();
     }
 
     /** The recording buffers, if given, get the sound before the output level and mute, so those don't affect recordings. */
     void process (const float* in, float* left, float* right, int numSamples, float* recordLeft = nullptr, float* recordRight = nullptr)
     {
         // Knobs take effect in small steps rather than once per block, so turning them doesn't zip.
-        constexpr int step = 32;
+        constexpr auto step = static_cast<int> (stepLength);
         for (int start = 0; start < numSamples; start += step)
         {
             const auto count = std::min (step, numSamples - start);
@@ -196,8 +231,53 @@ private:
         bool started = false;
     };
 
+    /** Distortions next to each other, which share one trip to the higher sample rate and back. */
+    struct DirtGroup
+    {
+        std::array<Unit, 3> units {};
+        std::size_t size = 0;
+        Oversampler oversampler;
+        Fade fade;
+    };
+
+    static bool isDirt (Unit u) { return u == Unit::overdrive || u == Unit::fuzz || u == Unit::amp; }
+
+    Fade& fadeOf (Unit dirt) { return dirt == Unit::overdrive ? overdriveFade : dirt == Unit::fuzz ? fuzzFade : ampFade; }
+
+    void arrange()
+    {
+        arranged = wantedOrder.load();
+        chain = order();
+        numGroups = 0;
+        auto open = false;
+        for (const auto unit : chain)
+        {
+            if (! isDirt (unit))
+            {
+                open = false;
+                continue;
+            }
+            if (! open)
+            {
+                groups[numGroups].size = 0;
+                groups[numGroups].oversampler.reset();
+                groups[numGroups].fade = {};
+                ++numGroups;
+            }
+            auto& g = groups[numGroups - 1];
+            g.units[g.size++] = unit;
+            if (fadeOf (unit).isActive())
+                g.fade = { true, 1.0f }; // there's silence to start in, so no need to fade in
+            open = unit != Unit::amp; // the cabinet comes straight after the amp
+        }
+    }
+
     void updateSettings()
     {
+        if (arrangeGain <= 0.0f)
+            arrange();
+        rearranging = wantedOrder.load() != arranged;
+
         gate.setThreshold (gateThresholdDb.load());
         gate.setRelease (gateReleaseMs.load());
 
@@ -215,7 +295,7 @@ private:
         const auto o1 = next (octaveDry), o2 = next (octaveDown);
         const auto d1 = next (overdriveDrive), d2 = next (overdriveTone), d3 = next (overdriveLevelDb);
         const auto f1 = next (fuzzAmount), f2 = next (fuzzTone), f3 = next (fuzzLevelDb);
-        const auto a1 = next (ampGain), a2 = next (ampBass), a3 = next (ampMid), a4 = next (ampTreble), a5 = next (ampPresence);
+        const auto a1 = next (ampGain), a2 = next (ampBass), a3 = next (ampMid), a4 = next (ampTreble), a5 = next (ampPresence), a6 = next (ampLevelDb);
         const auto m1 = next (modulationSpeed), m2 = next (modulationDepth);
         const auto e1 = next (delayMs), e2 = next (delayRepeats), e3 = next (delayTone), e4 = next (delayMix);
         const auto r1 = next (reverbSeconds), r2 = next (reverbTone), r3 = next (reverbMix);
@@ -225,7 +305,7 @@ private:
         if (octaveFade.isActive())    octave.set (0.1f * o1, 0.1f * o2);
         if (overdriveFade.isActive()) overdrive.set (d1, d2, d3);
         if (fuzzFade.isActive())      fuzz.set (f1, f2, f3);
-        if (ampFade.isActive())       amp.set (a1, a2, a3, a4, a5);
+        if (ampFade.isActive())       amp.set (a1, a2, a3, a4, a5, a6);
 
         if (modulationFade.set (modulationOn.load())) modulation.reset();
         if (modulationFade.isActive())
@@ -262,7 +342,6 @@ private:
     {
         const auto trimTarget = toGain (inputTrimDb.load());
         const auto outputTarget = muted.load() || tunerOn.load() ? 0.0f : toGain (outputDb.load());
-        const auto dirty = overdriveFade.isActive() || fuzzFade.isActive() || ampFade.isActive();
         float inPeak = 0.0f, outPeak = 0.0f;
 
         for (int i = 0; i < numSamples; ++i)
@@ -275,61 +354,30 @@ private:
             tunerFeed.push (x);
 
             trim += smoothing * (trimTarget - trim);
+            block[static_cast<std::size_t> (i)] = { trim * x, trim * x };
+        }
+
+        std::size_t group = 0;
+        for (std::size_t i = 0; i < numUnits; ++i)
+        {
+            if (! isDirt (chain[i]))
+            {
+                processUnit (chain[i], numSamples);
+                continue;
+            }
+            auto& g = groups[group++];
+            processDirt (g, numSamples);
+            i += g.size - 1;
+            if (chain[i] == Unit::amp)
+                forEach (numSamples, cabinetFade, [this] (Stereo s) { return both (cabinet.process (middle (s))); });
+        }
+
+        for (int i = 0; i < numSamples; ++i)
+        {
+            arrangeGain = rearranging ? std::max (0.0f, arrangeGain - fadeStep) : std::min (1.0f, arrangeGain + fadeStep);
             output += smoothing * (outputTarget - output);
-            for (auto* f : { &gateFade, &sustainFade, &octaveFade, &overdriveFade, &fuzzFade, &ampFade, &cabinetFade,
-                             &modulationFade, &delayFade, &reverbFade })
-                f->advance (fadeStep);
-
-            // Before the trim, so that turning it doesn't change how loud the noise seems.
-            const auto gated = gate.process (trim * hiss.process (x, ! gate.isOpen()));
-            x = gateFade.blend (trim * x, gated);
-
-            if (sustainFade.isActive())
-                x = sustainFade.blend (x, sustain.process (x));
-            if (octaveFade.isActive())
-                x = octaveFade.blend (x, octave.process (x));
-
-            // The oversampler always runs, since its short delay would otherwise come and go with the pedals.
-            x = oversampler.process (x, [this, dirty] (float s)
-            {
-                if (! dirty)
-                    return s;
-                if (overdriveFade.isActive())
-                    s = overdriveFade.blend (s, overdrive.process (s));
-                if (fuzzFade.isActive())
-                    s = fuzzFade.blend (s, fuzz.process (s));
-                if (ampFade.isActive())
-                    s = ampFade.blend (s, amp.process (s));
-                return s;
-            });
-
-            if (cabinetFade.isActive())
-                x = cabinetFade.blend (x, cabinet.process (x));
-
-            Stereo s { x, x };
-            if (modulationFade.isActive())
-            {
-                const auto wet = modulation.process (x);
-                s = { modulationFade.blend (x, wet.left), modulationFade.blend (x, wet.right) };
-            }
-
-            freeze.listen (0.5f * (s.left + s.right));
-            freezeLevel = frozen ? std::min (1.0f, freezeLevel + freezeStep) : std::max (0.0f, freezeLevel - freezeStep);
-            if (freezeLevel > 0.0f)
-                s = add (s, freeze.process(), freezeLevel * freezeGain);
-
-            if (delayTail.isActive())
-            {
-                const auto echoes = delay.process ({ s.left * delayFade.mix, s.right * delayFade.mix });
-                delayTail.heard (echoes);
-                s = mix (s, echoes, delayWet, delayFade.mix);
-            }
-            if (reverbTail.isActive())
-            {
-                const auto hall = reverb.process ({ s.left * reverbFade.mix, s.right * reverbFade.mix });
-                reverbTail.heard (hall);
-                s = mix (s, hall, reverbWet, reverbFade.mix);
-            }
+            auto s = block[static_cast<std::size_t> (i)];
+            s = { s.left * arrangeGain, s.right * arrangeGain };
 
             if (recordLeft != nullptr)  recordLeft[i] = limit (s.left);
             if (recordRight != nullptr) recordRight[i] = limit (s.right);
@@ -341,6 +389,124 @@ private:
 
         raise (inputPeak, inPeak);
         raise (outputPeak, outPeak);
+    }
+
+    static float middle (Stereo s) { return 0.5f * (s.left + s.right); }
+    static Stereo both (float x)   { return { x, x }; }
+
+    /** Runs an effect over the block, unless it's off. */
+    template <typename Function>
+    void forEach (int numSamples, Fade& fade, Function&& function)
+    {
+        if (! fade.isActive())
+            return;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            fade.advance (fadeStep);
+            auto& s = block[static_cast<std::size_t> (i)];
+            const auto wet = function (s);
+            s = { fade.blend (s.left, wet.left), fade.blend (s.right, wet.right) };
+        }
+    }
+
+    void processDirt (DirtGroup& g, int numSamples)
+    {
+        auto active = false;
+        for (std::size_t i = 0; i < g.size; ++i)
+            active = active || fadeOf (g.units[i]).isActive();
+        if (g.fade.set (active))
+            g.oversampler.reset();
+
+        forEach (numSamples, g.fade, [&] (Stereo s)
+        {
+            for (std::size_t i = 0; i < g.size; ++i)
+                fadeOf (g.units[i]).advance (fadeStep);
+            return both (g.oversampler.process (middle (s), [&] (float x)
+            {
+                for (std::size_t i = 0; i < g.size; ++i)
+                {
+                    const auto& fade = fadeOf (g.units[i]);
+                    if (! fade.isActive())
+                        continue;
+                    const auto wet = g.units[i] == Unit::overdrive ? overdrive.process (x)
+                                   : g.units[i] == Unit::fuzz      ? fuzz.process (x)
+                                                                   : amp.process (x);
+                    x = fade.blend (x, wet);
+                }
+                return x;
+            }));
+        });
+    }
+
+    void processUnit (Unit unit, int numSamples)
+    {
+        switch (unit)
+        {
+            case Unit::gate:
+                forEach (numSamples, gateFade, [this] (Stereo s)
+                {
+                    const auto resting = ! gate.isOpen();
+                    s = { hiss[0].process (s.left, resting), hiss[1].process (s.right, resting) };
+                    const auto gain = gate.gainFor (middle (s));
+                    return Stereo { s.left * gain, s.right * gain };
+                });
+                break;
+
+            case Unit::sustain:
+                forEach (numSamples, sustainFade, [this] (Stereo s)
+                {
+                    const auto gain = sustain.gainFor (middle (s));
+                    return Stereo { s.left * gain, s.right * gain };
+                });
+                break;
+
+            case Unit::octave:
+                forEach (numSamples, octaveFade, [this] (Stereo s) { return both (octave.process (middle (s))); });
+                break;
+
+            case Unit::modulation:
+                forEach (numSamples, modulationFade, [this] (Stereo s) { return modulation.process (middle (s)); });
+                break;
+
+            case Unit::freeze:
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    auto& s = block[static_cast<std::size_t> (i)];
+                    freeze.listen (middle (s));
+                    freezeLevel = frozen ? std::min (1.0f, freezeLevel + freezeStep) : std::max (0.0f, freezeLevel - freezeStep);
+                    if (freezeLevel > 0.0f)
+                        s = add (s, freeze.process(), freezeLevel * freezeGain);
+                }
+                break;
+
+            case Unit::delay:
+                ringOn (numSamples, delay, delayFade, delayTail, delayWet);
+                break;
+
+            case Unit::reverb:
+                ringOn (numSamples, reverb, reverbFade, reverbTail, reverbWet);
+                break;
+
+            case Unit::overdrive:
+            case Unit::fuzz:
+            case Unit::amp:
+                break; // see processDirt
+        }
+    }
+
+    template <typename Effect>
+    void ringOn (int numSamples, Effect& effect, Fade& fade, Tail& tail, float wet)
+    {
+        if (! tail.isActive())
+            return;
+        for (int i = 0; i < numSamples; ++i)
+        {
+            fade.advance (fadeStep);
+            auto& s = block[static_cast<std::size_t> (i)];
+            const auto echoes = effect.process ({ s.left * fade.mix, s.right * fade.mix });
+            tail.heard (echoes);
+            s = mix (s, echoes, wet, fade.mix);
+        }
     }
 
     static Stereo add (Stereo a, Stereo b, float gain) { return { a.left + gain * b.left, a.right + gain * b.right }; }
@@ -361,10 +527,9 @@ private:
     }
 
     NoiseGate gate;
-    HissFilter hiss;
+    std::array<HissFilter, 2> hiss;
     Sustain sustain;
     Octave octave;
-    Oversampler oversampler;
     Overdrive overdrive;
     Fuzz fuzz;
     Amp amp;
@@ -376,7 +541,17 @@ private:
 
     Fade gateFade, sustainFade, octaveFade, overdriveFade, fuzzFade, ampFade, cabinetFade, modulationFade, delayFade, reverbFade;
     Tail delayTail, reverbTail;
-    std::array<Glide, 25> glides;
+
+    static constexpr std::size_t stepLength = 32;
+    std::array<Stereo, stepLength> block;
+    Order chain = usualOrder;
+    std::array<DirtGroup, 3> groups;
+    std::size_t numGroups = 0;
+    std::atomic<std::uint64_t> wantedOrder { 0x9876543210 }; // four bits a unit, the first one lowest
+    std::uint64_t arranged = 0;
+    bool rearranging = false;
+    float arrangeGain = 1.0f;
+    std::array<Glide, 26> glides;
     bool frozen = false;
     float rate = 44100.0f, freezeLevel = 0.0f, freezeGain = 1.0f, freezeStep = 0.0f, delayWet = 0.0f, reverbWet = 0.0f;
     float smoothing = 0.0f, fadeStep = 0.0f, trim = 0.0f, output = 0.0f;

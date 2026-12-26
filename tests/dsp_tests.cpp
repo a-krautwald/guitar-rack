@@ -359,10 +359,9 @@ void testEngine()
     const auto run = [&] { engine->process (note.data(), left.data(), right.data(), static_cast<int> (note.size())); };
 
     run();
-    // The oversampler delays everything by a fixed 36.5 samples, which is under a millisecond.
     float worst = 0.0f;
     for (std::size_t i = 24000; i < note.size(); ++i)
-        worst = std::max (worst, std::abs (left[i] - 0.5f * (note[i - 36] + note[i - 37])));
+        worst = std::max (worst, std::abs (left[i] - note[i]));
     check (worst < 3.0e-3f, "clean path is transparent at 0 dB", worst);
     check (left == right, "mono goes to both speakers");
 
@@ -385,6 +384,84 @@ void testEngine()
     check (finite, "a bad input sample doesn't spread");
     check (loudest <= 1.0f, "output never exceeds full scale", loudest);
 }
+
+void testOrder()
+{
+    using Unit = rack::Engine::Unit;
+    const auto engine = std::make_unique<rack::Engine>();
+    check (engine->order() == rack::Engine::usualOrder, "starts in the usual order");
+    auto broken = rack::Engine::usualOrder;
+    broken[3] = Unit::gate;
+    check (! engine->setOrder (broken) && engine->order() == rack::Engine::usualOrder, "an order with a missing pedal is ignored");
+
+    // Any order must work, also when it changes in the middle of a note.
+    engine->prepare (44100.0);
+    engine->outputDb = 0.0f;
+    for (auto* s : engine->switches)
+        *s = true;
+    engine->muted = false;
+    const auto note = pluck (82.41, 44100.0, 1.0);
+    std::vector<float> left (4410), right (4410);
+    std::mt19937 random (7);
+    auto order = rack::Engine::usualOrder;
+    for (int round = 0; round < 60; ++round)
+    {
+        std::shuffle (order.begin(), order.end(), random);
+        check (engine->setOrder (order) && engine->order() == order, "takes any order", round);
+        engine->process (note.data() + (round % 8) * 4410, left.data(), right.data(), 4410);
+        auto loudest = 0.0f;
+        for (std::size_t i = 0; i < left.size(); ++i)
+            loudest = std::max (loudest, std::isfinite (left[i] + right[i]) ? std::max (std::abs (left[i]), std::abs (right[i])) : 99.0f);
+        check (loudest <= 1.0f && loudest > 0.001f, "every order makes a sane sound", loudest);
+    }
+
+    // The order must matter: tremolo after the fuzz swings in loudness, and before it the fuzz evens it out.
+    const auto swing = [] (bool fuzzLast)
+    {
+        const auto e = std::make_unique<rack::Engine>();
+        for (auto* s : e->switches)
+            *s = false;
+        e->fuzzOn = true;
+        e->modulationOn = true;
+        e->modulationType = 2.0f;
+        e->modulationDepth = 6.0f;
+        if (fuzzLast)
+            e->setOrder ({ Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::modulation, Unit::fuzz, Unit::amp,
+                           Unit::freeze, Unit::delay, Unit::reverb });
+        e->prepare (44100.0);
+        const auto x = sine (110.0, 44100.0, 3.0, 0.2);
+        std::vector<float> y (x.size());
+        e->process (x.data(), y.data(), nullptr, static_cast<int> (x.size()));
+        auto low = 1.0e9, high = 0.0;
+        for (std::size_t i = 44100; i + 2205 <= y.size(); i += 2205)
+        {
+            auto sum = 0.0;
+            for (std::size_t j = i; j < i + 2205; ++j)
+                sum += y[j] * y[j];
+            low = std::min (low, sum);
+            high = std::max (high, sum);
+        }
+        return high / low;
+    };
+    const auto after = swing (false), before = swing (true);
+    check (after > 2.0 * before, "the order changes the sound", after / before);
+
+    // Changing it doesn't click: with everything off, the sound only dips and comes back.
+    const auto plain = std::make_unique<rack::Engine>();
+    for (auto* s : plain->switches)
+        *s = false;
+    plain->outputDb = 0.0f;
+    plain->prepare (44100.0);
+    const auto x = sine (110.0, 44100.0, 1.0, 0.5);
+    std::vector<float> y (x.size());
+    plain->process (x.data(), y.data(), nullptr, 22050);
+    plain->setOrder (order);
+    plain->process (x.data() + 22050, y.data() + 22050, nullptr, 22050);
+    auto steepest = 0.0f;
+    for (std::size_t i = 20000; i < 30000; ++i)
+        steepest = std::max (steepest, std::abs (y[i] - y[i - 1]));
+    check (steepest < 0.012f && std::abs (y[29999] - x[29999]) < 1.0e-3f, "changing the order doesn't click", steepest);
+}
 } // namespace
 
 int main()
@@ -397,6 +474,7 @@ int main()
     testPedals();
     testSpace();
     testEngine();
+    testOrder();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

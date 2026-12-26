@@ -112,7 +112,7 @@ public:
         smooth.reset();
     }
 
-    void set (float gainKnob, float bassKnob, float midKnob, float trebleKnob, float presenceKnob)
+    void set (float gainKnob, float bassKnob, float midKnob, float trebleKnob, float presenceKnob, float levelDb)
     {
         gain = knobGain (gainKnob, 6.0f, 46.0f);
         // Quieter amps are turned up to match, so that the gain knob changes the dirt more than the loudness.
@@ -121,6 +121,7 @@ public:
         middle.peak (600.0, rate, 0.6, 2.4 * (midKnob - 5.0));
         high.highShelf (2200.0, rate, 2.4 * (trebleKnob - 5.0));
         presence.peak (3400.0, rate, 0.6, 2.4 * (presenceKnob - 5.0));
+        level = 0.16f * std::pow (10.0f, levelDb / 20.0f); // at 0 dB, about as loud as the clean guitar's attack
     }
 
     float process (float x)
@@ -129,14 +130,14 @@ public:
         x = std::tanh (gain * rumble.process (x) + bias) - atRest;
         x = smooth.lowPass (coupling.process (x));
         x = high.process (middle.process (low.process (x)));
-        return 0.16f * presence.process (std::tanh (power * x)); // about as loud as the clean guitar's attack
+        return level * presence.process (std::tanh (power * x));
     }
 
 private:
     double rate = 176400.0;
     Biquad rumble, coupling, low, middle, high, presence;
     OnePole smooth;
-    float gain = 1.0f, power = 1.0f;
+    float gain = 1.0f, power = 1.0f, level = 0.16f;
 };
 
 /** A closed-back 4x12 heard through a close microphone, as an equaliser. Without it, distortion is all fizz. */

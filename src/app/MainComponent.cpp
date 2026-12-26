@@ -5,6 +5,8 @@ namespace
 const juce::Colour stage { 0xff161518 }, panel { 0xff222025 }, text { 0xffe6e0d4 }, dim { 0xff9a948a };
 const juce::Colour bone { 0xffcfc6b0 }, oxide { 0xff7a2e23 }, ink { 0xff1d1a17 };
 const juce::Rectangle<int> inputStrip { 16, 64, 150, 772 }, outputStrip { 1434, 64, 150, 772 };
+constexpr int boardLeft = 182, boardWidth = 1236, pedalHeight = 268, pedalGap = 14;
+constexpr std::array<int, 2> rowTops { 288, 568 };
 const juce::Colour amber { 0xffffa62b }, green { 0xff7fd069 }, red { 0xffff4b3a };
 
 void log (const juce::String& message)
@@ -73,6 +75,15 @@ void RackLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int wid
     g.drawLine ({ centre.getPointOnCircumference (size * 0.16f, angle), centre.getPointOnCircumference (size * 0.37f, angle) }, 3.0f);
 }
 
+juce::Label* RackLookAndFeel::createSliderTextBox (juce::Slider& slider)
+{
+    // Room for the value on a crowded board.
+    auto* box = LookAndFeel_V4::createSliderTextBox (slider);
+    box->setMinimumHorizontalScale (0.65f);
+    box->setBorderSize ({});
+    return box;
+}
+
 //==============================================================================
 Knob::Knob (rack::Parameter& p, juce::Colour inkColour) : parameter (p)
 {
@@ -106,7 +117,8 @@ Knob::Knob (rack::Parameter& p, juce::Colour inkColour) : parameter (p)
     label.setFont (font (14.0f, true));
     label.setColour (juce::Label::textColourId, inkColour);
     label.setJustificationType (juce::Justification::centred);
-    label.setMinimumHorizontalScale (0.8f);
+    label.setMinimumHorizontalScale (0.65f);
+    label.setBorderSize ({});
 
     addAndMakeVisible (slider);
     addAndMakeVisible (label);
@@ -282,13 +294,31 @@ void TunerPedal::resized()
 }
 
 //==============================================================================
-Pedal::Pedal (const juce::String& name, const juce::String& key, juce::Colour bodyColour, juce::Colour inkColour,
+Pedal::Pedal (rack::Engine::Unit u, const juce::String& name, const juce::String& key, juce::Colour bodyColour, juce::Colour inkColour,
               rack::Switch& onOff, std::initializer_list<rack::Parameter*> parameters)
-    : Component (name), footswitch (onOff, name, key), body (bodyColour), ink (inkColour)
+    : Component (name), unit (u), footswitch (onOff, name, key), body (bodyColour), ink (inkColour)
 {
     for (auto* p : parameters)
         addAndMakeVisible (*knobs.emplace_back (std::make_unique<Knob> (*p, ink)));
     addAndMakeVisible (footswitch);
+    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    for (auto* c : getChildren())
+        c->setMouseCursor (juce::MouseCursor::NormalCursor);
+}
+
+void Pedal::mouseDown (const juce::MouseEvent& e) { grabbedAt = e.getPosition(); }
+
+void Pedal::mouseDrag (const juce::MouseEvent& e)
+{
+    dragging = dragging || e.getDistanceFromDragStart() > 5;
+    if (dragging && onDrag)
+        onDrag (e.getEventRelativeTo (getParentComponent()).getPosition() - grabbedAt);
+}
+
+void Pedal::mouseUp (const juce::MouseEvent&)
+{
+    if (std::exchange (dragging, false) && onDrop)
+        onDrop();
 }
 
 void Pedal::setCaption (const juce::String& newCaption)
@@ -309,7 +339,7 @@ void Pedal::paint (juce::Graphics& g)
     drawEnclosure (g, getLocalBounds(), body);
     g.setColour (ink);
     g.setFont (font (21.0f, true));
-    g.drawText (getName().toUpperCase(), 0, getHeight() - 142, getWidth(), 26, juce::Justification::centred);
+    g.drawFittedText (getName().toUpperCase(), 10, getHeight() - 142, getWidth() - 20, 26, juce::Justification::centred, 1, 0.6f);
     g.setFont (font (13.0f));
     g.drawText (footswitch.getToggleState() ? caption : "Bypassed", 0, getHeight() - 118, getWidth(), 18, juce::Justification::centred);
 }
@@ -327,7 +357,7 @@ void Pedal::resized()
 AmpPanel::AmpPanel (rack::Engine& engine)
     : ampSwitch (engine.ampOn, "Amp", "6"), cabinetSwitch (engine.cabinetOn, "Speaker cabinet", "7")
 {
-    for (auto* p : { &engine.ampGain, &engine.ampBass, &engine.ampMid, &engine.ampTreble, &engine.ampPresence })
+    for (auto* p : { &engine.ampGain, &engine.ampBass, &engine.ampMid, &engine.ampTreble, &engine.ampPresence, &engine.ampLevelDb })
         addAndMakeVisible (*knobs.emplace_back (std::make_unique<Knob> (*p, ink)));
     addAndMakeVisible (ampSwitch);
     addAndMakeVisible (cabinetSwitch);
@@ -380,7 +410,7 @@ void AmpPanel::resized()
 {
     const auto plate = getLocalBounds().reduced (14).removeFromBottom (122);
     for (size_t i = 0; i < knobs.size(); ++i)
-        knobs[i]->setBounds (plate.getX() + 16 + static_cast<int> (i) * 116, plate.getY() + 7, 108, 108);
+        knobs[i]->setBounds (plate.getX() + 16 + static_cast<int> (i) * 98, plate.getY() + 7, 92, 108);
     ampSwitch.setBounds (plate.getRight() - 196, plate.getY() + 28, 74, 90);
     cabinetSwitch.setBounds (plate.getRight() - 94, plate.getY() + 28, 74, 90);
 }
@@ -411,24 +441,25 @@ juce::File MainComponent::defaultRecordingsFolder()
 
 MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_ptr<juce::AudioDeviceManager> manager,
                               juce::File recordingsFolder)
-    : recorder (std::move (recordingsFolder)),
+    : presets (engine, settingsToUse),
+      recorder (std::move (recordingsFolder)),
       settings (settingsToUse),
       devices (std::move (manager)),
       inputTrim (engine.inputTrimDb, text),
       outputLevel (engine.outputDb, text),
       tunerPedal (engine.tunerOn),
-      gatePedal ("Noise gate", "1 or G", juce::Colour (0xff4b5157), text, engine.gateOn, { &engine.gateThresholdDb, &engine.gateReleaseMs }),
-      sustainPedal ("Sustain", "2", juce::Colour (0xff2f5a6b), text, engine.sustainOn, { &engine.sustainAmount, &engine.sustainLevelDb }),
-      octavePedal ("Octave", "3", juce::Colour (0xff4a3a63), text, engine.octaveOn, { &engine.octaveDown, &engine.octaveDry }),
-      overdrivePedal ("Overdrive", "4", juce::Colour (0xff4f7042), text, engine.overdriveOn,
+      gatePedal (rack::Engine::Unit::gate, "Noise gate", "1 or G", juce::Colour (0xff4b5157), text, engine.gateOn, { &engine.gateThresholdDb, &engine.gateReleaseMs }),
+      sustainPedal (rack::Engine::Unit::sustain, "Sustain", "2", juce::Colour (0xff2f5a6b), text, engine.sustainOn, { &engine.sustainAmount, &engine.sustainLevelDb }),
+      octavePedal (rack::Engine::Unit::octave, "Octave", "3", juce::Colour (0xff4a3a63), text, engine.octaveOn, { &engine.octaveDown, &engine.octaveDry }),
+      overdrivePedal (rack::Engine::Unit::overdrive, "Overdrive", "4", juce::Colour (0xff4f7042), text, engine.overdriveOn,
                       { &engine.overdriveDrive, &engine.overdriveTone, &engine.overdriveLevelDb }),
-      fuzzPedal ("Fuzz", "5", oxide, text, engine.fuzzOn, { &engine.fuzzAmount, &engine.fuzzTone, &engine.fuzzLevelDb }),
-      modulationPedal ("Modulation", "8", juce::Colour (0xff2c6e63), text, engine.modulationOn,
+      fuzzPedal (rack::Engine::Unit::fuzz, "Fuzz", "5", oxide, text, engine.fuzzOn, { &engine.fuzzAmount, &engine.fuzzTone, &engine.fuzzLevelDb }),
+      modulationPedal (rack::Engine::Unit::modulation, "Modulation", "8", juce::Colour (0xff2c6e63), text, engine.modulationOn,
                        { &engine.modulationType, &engine.modulationSpeed, &engine.modulationDepth }),
-      freezePedal ("Freeze", "F or Space", juce::Colour (0xffb9cbd3), ink, engine.freezeOn, { &engine.freezeLevelDb, &engine.freezeFade }),
-      delayPedal ("Delay", "D", juce::Colour (0xff8a6a2c), text, engine.delayOn,
+      freezePedal (rack::Engine::Unit::freeze, "Freeze", "F or Space", juce::Colour (0xffb9cbd3), ink, engine.freezeOn, { &engine.freezeLevelDb, &engine.freezeFade }),
+      delayPedal (rack::Engine::Unit::delay, "Delay", "D", juce::Colour (0xff8a6a2c), text, engine.delayOn,
                   { &engine.delayMs, &engine.delayRepeats, &engine.delayTone, &engine.delayMix }),
-      reverbPedal ("Reverb", "V", juce::Colour (0xff27324f), text, engine.reverbOn,
+      reverbPedal (rack::Engine::Unit::reverb, "Reverb", "V", juce::Colour (0xff27324f), text, engine.reverbOn,
                    { &engine.reverbSeconds, &engine.reverbTone, &engine.reverbMix }),
       ampPanel (engine)
 {
@@ -441,12 +472,18 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     status.setColour (juce::Label::textColourId, dim);
 
     for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &audioSettings, &fullScreen, &record, &openRecordings, &inputChoice, &outputChoice, &inputMeter,
-                                                             &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &ampPanel })
+                                                             &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &ampPanel, &presetChoice, &savePresetButton })
         addAndMakeVisible (c);
-    for (auto* p : frontRow)
+    for (auto* p : pedals)
+    {
         addAndMakeVisible (p);
-    for (auto* p : spaceRow)
-        addAndMakeVisible (p);
+        p->onDrag = [this, p] (juce::Point<int> topLeft) { drag (*p, topLeft); };
+        p->onDrop = [this] { drop(); };
+    }
+    presetChoice.setTitle ("Preset");
+    presetChoice.onChange = [this] { presetChosen(); };
+    savePresetButton.setTooltip ("Keep this sound as a preset of your own");
+    savePresetButton.onClick = [this] { askForPresetName(); };
     freezePedal.setCaption ("Holding");
     gatePedal.knobs[0]->slider.setTooltip ("Turn up until the hum stops when you're not playing");
     addChildComponent (noticeAction);
@@ -538,18 +575,36 @@ void MainComponent::paint (juce::Graphics& g)
 
     // The patch cable running behind the pedals.
     g.setColour (juce::Colour (0xff34313a));
-    g.fillRect (inputStrip.getRight(), 420, outputStrip.getX() - inputStrip.getRight(), 6);
-    g.fillRect (inputStrip.getRight(), 700, outputStrip.getX() - inputStrip.getRight(), 6);
+    for (auto y : rowTops)
+        g.fillRect (inputStrip.getRight(), y + 132, outputStrip.getX() - inputStrip.getRight(), 6);
+
+    for (size_t row = 0; row < rows.size(); ++row)
+    {
+        const auto isEmpty = rows[row].empty();
+        const auto isTarget = dragged != nullptr && std::find (rows[row].begin(), rows[row].end(), dragged) != rows[row].end();
+        if (! isEmpty && ! isTarget)
+            continue;
+
+        const auto space = (isTarget ? slot : juce::Rectangle<int> (boardLeft, rowTops[row], boardWidth, pedalHeight)).toFloat().reduced (2.0f);
+        g.setColour (stage);
+        g.fillRoundedRectangle (space, 10.0f);
+        g.setColour (isTarget ? amber : dim.withAlpha (0.5f));
+        g.drawRoundedRectangle (space, 10.0f, 2.0f);
+        g.setFont (font (15.0f));
+        g.drawFittedText (row == 0 ? "Before the amp" : "After the amp", space.toNearestInt().reduced (8), juce::Justification::centred, 2);
+    }
 }
 
 void MainComponent::resized()
 {
-    title.setBounds (12, 14, 300, 32);
+    title.setBounds (12, 14, 164, 32);
     quit.setBounds (getWidth() - 76, 16, 60, 28);
     fullScreen.setBounds (getWidth() - (isFullScreen ? 172 : 106), 16, 90, 28);
     audioSettings.setBounds (fullScreen.getX() - 126, 16, 120, 28);
     noticeAction.setBounds (audioSettings.getX() - 136, 16, 130, 28);
-    notice.setBounds (170, 10, noticeAction.getX() - 176, 40);
+    presetChoice.setBounds (182, 16, 270, 28);
+    savePresetButton.setBounds (460, 16, 70, 28);
+    notice.setBounds (544, 10, noticeAction.getX() - 550, 40);
     openRecordings.setBounds (getWidth() - 116, getHeight() - 40, 100, 28);
     record.setBounds (getWidth() - 242, getHeight() - 40, 120, 28);
     status.setBounds (12, getHeight() - 40, record.getX() - 24, 28);
@@ -566,18 +621,228 @@ void MainComponent::resized()
     outputLevel.setBounds (out.removeFromBottom (134));
     outputMeter.setBounds (out.reduced (46, 12));
 
-    // Tuner and amp at the back, then the pedals before the amp, then the ones after it, all in signal order.
     tunerPedal.setBounds (182, 64, 384, 212);
     ampPanel.setBounds (580, 64, 838, 212);
-    const auto layOut = [] (const auto& row, int y)
+    layOutPedals (false);
+}
+
+//==============================================================================
+Pedal& MainComponent::pedal (rack::Engine::Unit unit)
+{
+    return **std::find_if (pedals.begin(), pedals.end(), [unit] (auto* p) { return p->unit == unit; });
+}
+
+/** The front row plays into the amp, and the back row comes after it. */
+void MainComponent::fillRows()
+{
+    size_t row = 0;
+    for (auto& r : rows)
+        r.clear();
+    for (auto unit : engine.order())
     {
-        const auto count = static_cast<int> (row.size());
-        const auto width = (1236 - 14 * (count - 1)) / count;
-        for (int i = 0; i < count; ++i)
-            row[static_cast<size_t> (i)]->setBounds (182 + i * (width + 14), y, width, 268);
-    };
-    layOut (frontRow, 288);
-    layOut (spaceRow, 568);
+        if (unit == rack::Engine::Unit::amp)
+            row = 1;
+        else
+            rows[row].push_back (&pedal (unit));
+    }
+}
+
+void MainComponent::layOutPedals (bool animate)
+{
+    for (size_t row = 0; row < rows.size(); ++row)
+    {
+        // Pedals with more knobs are wider, and a crowded row squeezes them all.
+        const auto weight = [] (const Pedal* p) { return static_cast<float> (p->knobs.size()) + 1.5f; };
+        auto total = 0.0f;
+        for (const auto* p : rows[row])
+            total += weight (p);
+        const auto space = static_cast<float> (boardWidth - pedalGap * (static_cast<int> (rows[row].size()) - 1));
+        const auto unitWidth = juce::jmin (space / total, 80.0f);
+
+        auto x = static_cast<float> (boardLeft) + 0.5f * (space - unitWidth * total);
+        for (auto* p : rows[row])
+        {
+            const auto width = unitWidth * weight (p);
+            const auto bounds = juce::Rectangle<int>::leftTopRightBottom (juce::roundToInt (x), rowTops[row],
+                                                                           juce::roundToInt (x + width), rowTops[row] + pedalHeight);
+            x += width + static_cast<float> (pedalGap);
+            if (p == dragged)
+                slot = bounds;
+            else if (animate)
+                animator.animateComponent (p, bounds, 1.0f, 140, false, 1.0, 0.0);
+            else
+            {
+                animator.cancelAnimation (p, false);
+                p->setBounds (bounds);
+            }
+        }
+    }
+    repaint();
+}
+
+void MainComponent::drag (Pedal& p, juce::Point<int> topLeft)
+{
+    const auto isNew = dragged != &p;
+    dragged = &p;
+    if (isNew)
+    {
+        animator.cancelAnimation (&p, false);
+        p.toFront (false);
+        p.setAlpha (0.85f);
+    }
+    p.setTopLeftPosition (topLeft);
+
+    // It goes before the first pedal whose middle is further right than its own.
+    const auto centre = p.getBounds().getCentre();
+    const auto row = static_cast<size_t> (centre.y > (rowTops[0] + pedalHeight + rowTops[1]) / 2 ? 1 : 0);
+    const auto before = rows;
+    for (auto& r : rows)
+        std::erase (r, &p);
+    auto place = rows[row].begin();
+    while (place != rows[row].end() && animator.getComponentDestination (*place).getCentreX() < centre.x)
+        ++place;
+    rows[row].insert (place, &p);
+
+    if (isNew || rows != before)
+        layOutPedals (true);
+}
+
+void MainComponent::drop()
+{
+    if (auto* p = std::exchange (dragged, nullptr))
+        p->setAlpha (1.0f);
+
+    rack::Engine::Order order {};
+    size_t i = 0;
+    for (const auto* p : rows[0])
+        order[i++] = p->unit;
+    order[i++] = rack::Engine::Unit::amp;
+    for (const auto* p : rows[1])
+        order[i++] = p->unit;
+    engine.setOrder (order);
+    layOutPedals (true);
+}
+
+/** Moves the pedal that has the keyboard focus, for those who don't use a mouse. */
+bool MainComponent::nudge (juce::KeyPress key)
+{
+    for (auto* p : pedals)
+    {
+        if (! p->hasKeyboardFocus (true))
+            continue;
+
+        for (size_t row = 0; row < rows.size(); ++row)
+        {
+            auto& r = rows[row];
+            const auto found = std::find (r.begin(), r.end(), p);
+            if (found == r.end())
+                continue;
+
+            if (key.isKeyCode (juce::KeyPress::leftKey) && found != r.begin())
+                std::iter_swap (found, found - 1);
+            else if (key.isKeyCode (juce::KeyPress::rightKey) && found + 1 != r.end())
+                std::iter_swap (found, found + 1);
+            else if (key.isKeyCode (row == 0 ? juce::KeyPress::downKey : juce::KeyPress::upKey))
+            {
+                auto& other = rows[1 - row];
+                const auto index = juce::jmin (found - r.begin(), static_cast<std::ptrdiff_t> (other.size()));
+                r.erase (found);
+                other.insert (other.begin() + index, p);
+            }
+            drop();
+            return true;
+        }
+    }
+    return false;
+}
+
+//==============================================================================
+/** Brings everything on the board in line with the engine, after a preset or saved settings were loaded. */
+void MainComponent::showSound()
+{
+    for (auto* p : pedals)
+        p->sync();
+    ampPanel.sync();
+    fillRows();
+    layOutPedals (isShowing());
+}
+
+void MainComponent::updatePresets()
+{
+    enum { ownFrom = 100 };
+    presetChoice.clear (juce::dontSendNotification);
+    presetChoice.addItemList (presets.builtIn(), 1);
+    const auto own = presets.own();
+    if (! own.isEmpty())
+    {
+        presetChoice.addSeparator();
+        presetChoice.addItemList (own, ownFrom);
+    }
+    if (own.contains (presets.current(), true))
+    {
+        presetChoice.addSeparator();
+        presetChoice.addItem ("Delete " + presets.current(), 1000);
+    }
+    presetChoice.setTextWhenNothingSelected ("Unsaved sound");
+    presetTicks = 0;
+    presetChoice.setText (presets.current() + (presets.current().isNotEmpty() && presets.isEdited() ? " (edited)" : ""),
+                          juce::dontSendNotification);
+}
+
+void MainComponent::presetChosen()
+{
+    const auto id = presetChoice.getSelectedId();
+    if (id == 1000)
+    {
+        const auto name = presets.current();
+        auto* window = new juce::AlertWindow ("Delete " + name + "?", "The sound stays as it is until you change it.",
+                                              juce::MessageBoxIconType::NoIcon, this);
+        window->addButton ("Delete", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        window->addButton ("Keep", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        window->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), name] (int ok)
+        {
+            if (safe == nullptr)
+                return;
+            if (ok != 0)
+                safe->presets.remove (name);
+            safe->updatePresets();
+        }), true);
+        return;
+    }
+
+    if (id > 0 && presets.load (presetChoice.getText()))
+        showSound();
+    updatePresets();
+}
+
+juce::String MainComponent::savePreset (const juce::String& typed)
+{
+    const auto name = typed.trim();
+    if (name.isEmpty())
+        return "Give it a name.";
+    if (presets.isBuiltIn (name) || name.equalsIgnoreCase (Presets::unsavedName))
+        return name + " is a built-in name. Choose another one.";
+
+    presets.save (name);
+    updatePresets();
+    return {};
+}
+
+void MainComponent::askForPresetName()
+{
+    const auto current = presets.current();
+    auto* window = new juce::AlertWindow ("Save this sound", "Saving under the name of one of your own presets replaces it.", juce::MessageBoxIconType::NoIcon, this);
+    window->addTextEditor ("name", current.isEmpty() || ! presets.isBuiltIn (current) ? current : "My " + current.toLowerCase());
+    window->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    window->enterModalState (true, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), window] (int ok)
+    {
+        if (safe == nullptr || ok == 0)
+            return;
+        const auto problem = safe->savePreset (window->getTextEditorContents ("name"));
+        if (problem.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Not saved", problem, {}, safe.getComponent());
+    }), true);
 }
 
 bool MainComponent::keyPressed (const juce::KeyPress& key)
@@ -592,6 +857,9 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         onFullScreen (false);
         return true;
     }
+
+    if (key.getModifiers().isCtrlDown() && nudge (key))
+        return true;
 
     const auto toggle = [] (juce::Button& b) { b.setToggleState (! b.getToggleState(), juce::sendNotification); return true; };
 
@@ -718,6 +986,14 @@ void MainComponent::refresh()
     {
         log ("The driver keeps resetting");
         reopenAfterPause();
+    }
+
+    // The preset's name shows when the sound has moved away from it.
+    if (++presetTicks >= 10 && ! presetChoice.isPopupActive())
+    {
+        presetTicks = 0;
+        if (presets.current().isNotEmpty())
+            presetChoice.setText (presets.current() + (presets.isEdited() ? " (edited)" : ""), juce::dontSendNotification);
     }
 
     updateRecording();
@@ -1143,11 +1419,10 @@ void MainComponent::loadSettings()
 
     inputTrim.sync();
     outputLevel.sync();
-    for (auto* p : frontRow)
-        p->sync();
-    for (auto* p : spaceRow)
-        p->sync();
-    ampPanel.sync();
+    if (const auto order = Presets::readOrder (settings.getValue ("order")))
+        engine.setOrder (*order);
+    showSound();
+    updatePresets();
     mute.setToggleState (engine.muted.load(), juce::sendNotificationSync);
     inputIndex = settings.getIntValue ("input", 0);
 }
@@ -1158,6 +1433,7 @@ void MainComponent::saveSettings()
         settings.setValue (p->id, p->load());
     for (auto* p : engine.switches)
         settings.setValue (p->id, p->load());
+    settings.setValue ("order", Presets::describe (engine.order()));
     settings.setValue ("input", inputIndex.load());
 
     if (devices != nullptr && devices->getCurrentAudioDevice() != nullptr)

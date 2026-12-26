@@ -25,12 +25,12 @@ public:
         makeup = std::pow (10.0f, levelDb / 20.0f) * std::pow (0.2f / std::min (threshold, 0.2f), 0.85f);
     }
 
-    float process (float x)
+    float gainFor (float x)
     {
         const auto level = std::abs (x);
         envelope += (level > envelope ? attack : release) * (level - envelope);
         const auto gain = envelope > threshold ? std::pow (threshold / envelope, 0.85f) : 1.0f; // about 7:1
-        return x * gain * makeup;
+        return gain * makeup;
     }
 
 private:

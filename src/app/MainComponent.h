@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Presets.h"
 #include "Recorder.h"
 #include "dsp/Engine.h"
 #include "dsp/InputWatchdog.h"
@@ -14,6 +15,7 @@ public:
     RackLookAndFeel();
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height, float position,
                            float startAngle, float endAngle, juce::Slider&) override;
+    juce::Label* createSliderTextBox (juce::Slider&) override;
 };
 
 class Knob final : public juce::Component
@@ -69,21 +71,30 @@ private:
     int recentCount = 0, silentFrames = 0;
 };
 
-/** Any pedal with a row of knobs and a footswitch. */
+/** Any pedal with a row of knobs and a footswitch. Drag it by its body to move it. */
 class Pedal final : public juce::Component
 {
 public:
-    Pedal (const juce::String& name, const juce::String& key, juce::Colour body, juce::Colour ink,
+    Pedal (rack::Engine::Unit, const juce::String& name, const juce::String& key, juce::Colour body, juce::Colour ink,
            rack::Switch&, std::initializer_list<rack::Parameter*>);
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
     void paint (juce::Graphics&) override;
     void resized() override;
     void setCaption (const juce::String&);
     void sync();
 
+    const rack::Engine::Unit unit;
     std::vector<std::unique_ptr<Knob>> knobs;
     Footswitch footswitch;
 
+    std::function<void (juce::Point<int> topLeft)> onDrag; // where it would like to be, in the parent
+    std::function<void()> onDrop;
+
 private:
+    juce::Point<int> grabbedAt;
+    bool dragging = false;
     juce::Colour body, ink;
     juce::String caption;
 };
@@ -140,15 +151,20 @@ public:
     void setFullScreen (bool);
 
     rack::Engine engine;
+    Presets presets;
     Recorder recorder;
     void prepare (double sampleRate);
     void refresh();
     juce::AudioDeviceManager* soundcards() { return devices.get(); }
 
-    juce::ComboBox inputChoice, outputChoice;
+    juce::ComboBox inputChoice, outputChoice, presetChoice;
     juce::TextButton mute { "Mute" };
     juce::Label notice, status;
     juce::TextButton noticeAction, record { "Record" };
+
+    /** Saves the sound under this name. Returns what's wrong with the name, or nothing. */
+    juce::String savePreset (const juce::String& name);
+    Pedal& pedal (rack::Engine::Unit);
 
 private:
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int,
@@ -174,6 +190,15 @@ private:
     void updateRecording();
     void showAudioSettings();
     void updateDeviceInfo();
+    void showSound();
+    void updatePresets();
+    void presetChosen();
+    void askForPresetName();
+    void fillRows();
+    void layOutPedals (bool animate);
+    void drag (Pedal&, juce::Point<int> topLeft);
+    void drop();
+    bool nudge (juce::KeyPress);
     void loadSettings();
     void saveSettings();
 
@@ -216,8 +241,14 @@ private:
     TunerPedal tunerPedal;
     Pedal gatePedal, sustainPedal, octavePedal, overdrivePedal, fuzzPedal, modulationPedal, freezePedal, delayPedal, reverbPedal;
     AmpPanel ampPanel;
-    const std::array<Pedal*, 5> frontRow { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal };
-    const std::array<Pedal*, 4> spaceRow { &modulationPedal, &freezePedal, &delayPedal, &reverbPedal };
+    const std::array<Pedal*, 9> pedals { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal,
+                                         &modulationPedal, &freezePedal, &delayPedal, &reverbPedal };
+    std::array<std::vector<Pedal*>, 2> rows; // before the amp, and after it
+    Pedal* dragged = nullptr;
+    juce::Rectangle<int> slot; // where the dragged pedal will land
+    juce::ComponentAnimator animator;
+    juce::TextButton savePresetButton { "Save" };
+    int presetTicks = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

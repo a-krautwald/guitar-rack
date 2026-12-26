@@ -2,7 +2,7 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
-Version 0.4.0 has, in the order the signal passes through them:
+Version 0.5.0 has these, in the order the signal passes through them until you move them:
 
 | Pedal | What it does |
 | --- | --- |
@@ -18,7 +18,13 @@ Version 0.4.0 has, in the order the signal passes through them:
 | Delay | Tape-style echo, up to endless repeats |
 | Reverb | A large hall, with tails of up to 30 seconds |
 
-Planned next: a board you can rearrange, with presets.
+## The board
+
+Drag a pedal by its body to move it. The upper row plays into the amp, and the lower row comes after it. Order matters: a reverb before the fuzz turns into a roaring wash, and after the amp it's a room. The octave, overdrive, fuzz and amp have a single input, so a stereo sound becomes mono when it passes through them. With the keyboard, tab to a pedal and use Ctrl and the arrow keys.
+
+## Presets
+
+Pick one at the top of the window: **Doom**, **Atmospheric black metal** or **Drone**. **Save** keeps the current sound as a preset of your own, including the order of the pedals. Presets leave the input trim, gate threshold, output level and mute alone, since those belong to your guitar and room. If you load a preset without saving your changes, they're kept under **Last unsaved sound**.
 
 ## Setting up
 
@@ -39,7 +45,7 @@ If something goes wrong with the soundcard, the details are in `%APPDATA%\Guitar
 | Key | Action |
 | --- | --- |
 | T | Tuner pedal: silences the output while you tune |
-| 1 to 5 | Pedals on or off, from left to right (G also works for the gate) |
+| 1 to 5 | Noise gate, sustain, octave, overdrive, fuzz, wherever they are on the board |
 | 6, 7 | Amp, cabinet |
 | 8 | Modulation |
 | F or Space | Freeze |

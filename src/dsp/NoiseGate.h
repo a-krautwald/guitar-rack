@@ -39,7 +39,9 @@ public:
         release = coefficient (ms);
     }
 
-    float process (float x)
+    float process (float x) { return x * gainFor (x); }
+
+    float gainFor (float x)
     {
         const auto level = std::abs (x);
         envelope = level > envelope ? level : envelope * detectorDecay;
@@ -64,7 +66,7 @@ public:
 
         const auto target = open ? 1.0f : 0.0f;
         gain = target + (gain - target) * (open ? attack : release);
-        return x * gain;
+        return gain;
     }
 
     bool isOpen() const { return open; }

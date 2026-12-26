@@ -397,6 +397,119 @@ void testSettingsAreKept()
     check (window.keyPressed (juce::KeyPress ('3', {}, '3')) && ! window.engine.octaveOn.load(), "number keys work the pedals");
 }
 
+void snapshot (MainComponent& window, const juce::String& suffix)
+{
+    if (snapshotFile == juce::File())
+        return;
+    const auto file = snapshotFile.getSiblingFile (snapshotFile.getFileNameWithoutExtension() + suffix + ".png");
+    file.deleteFile();
+    juce::FileOutputStream stream (file);
+    juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds()), stream);
+}
+
+void testRearranging()
+{
+    using Unit = rack::Engine::Unit;
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    {
+        MainComponent window (settings, nullptr);
+        auto& reverb = window.pedal (Unit::reverb);
+        auto& fuzz = window.pedal (Unit::fuzz);
+
+        // Drag the reverb by its body to just left of the fuzz, with real mouse events.
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const juce::Point<float> grab (10.0f, 140.0f);
+        const auto event = [&] (juce::Point<float> position)
+        {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent (source, position, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                     &reverb, &reverb, now, grab, now, 1, true);
+        };
+        const auto target = fuzz.getPosition().translated (-reverb.getWidth() / 2 - 20, 0);
+        reverb.mouseDown (event (grab));
+        reverb.mouseDrag (event (grab + (target - reverb.getPosition()).toFloat()));
+        check (reverb.getPosition() == target, "a dragged pedal follows the mouse");
+        check (window.engine.order() == rack::Engine::usualOrder, "the sound waits until it's dropped");
+        snapshot (window, "-drag");
+        reverb.mouseUp (event (grab));
+        const rack::Engine::Order expected { Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::reverb, Unit::fuzz,
+                                             Unit::amp, Unit::modulation, Unit::freeze, Unit::delay };
+        check (window.engine.order() == expected, "dropping it puts it before the fuzz");
+
+        reverb.mouseDown (event (grab));
+        reverb.mouseUp (event (grab));
+        check (window.engine.order() == expected, "a click doesn't move it");
+
+        // All of them in front of the amp.
+        for (auto unit : { Unit::modulation, Unit::freeze, Unit::delay })
+        {
+            window.pedal (unit).onDrag ({ 1300, 288 });
+            window.pedal (unit).onDrop();
+        }
+        check (window.engine.order().back() == Unit::amp, "every pedal can go before the amp");
+        window.resized();
+        snapshot (window, "-full-row");
+    }
+    MainComponent window (settings, nullptr);
+    check (window.engine.order().back() == Unit::amp, "the order is remembered");
+    check (window.pedal (Unit::reverb).getX() < window.pedal (Unit::fuzz).getX() && window.pedal (Unit::reverb).getY() == window.pedal (Unit::fuzz).getY(),
+           "and shown");
+}
+
+void testPresets()
+{
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    const auto choose = [] (MainComponent& w, const juce::String& name)
+    {
+        for (int i = 0; i < w.presetChoice.getNumItems(); ++i)
+            if (w.presetChoice.getItemText (i) == name)
+            {
+                w.presetChoice.setSelectedId (w.presetChoice.getItemId (i), juce::sendNotificationSync);
+                return true;
+            }
+        return false;
+    };
+    {
+        MainComponent window (settings, nullptr);
+        auto& engine = window.engine;
+        engine.fuzzTone = 9.0f; // a sound made in an earlier version
+        engine.outputDb = -20.0f;
+        engine.gateThresholdDb = -50.0f;
+
+        for (const auto& name : window.presets.builtIn())
+        {
+            check (choose (window, name) && window.presetChoice.getText() == name && ! window.presets.isEdited(), "a built-in preset loads");
+            window.resized();
+            snapshot (window, "-" + name);
+        }
+        check (engine.reverbOn.load() && engine.reverbSeconds.load() > 15.0f, "Drone has a long reverb");
+        check (juce::exactlyEqual (engine.outputDb.load(), -20.0f) && juce::exactlyEqual (engine.gateThresholdDb.load(), -50.0f),
+               "presets leave the output level and gate threshold alone");
+        check (choose (window, Presets::unsavedName) && juce::exactlyEqual (engine.fuzzTone.load(), 9.0f), "the sound from before the presets isn't lost");
+
+        choose (window, "Doom");
+        engine.fuzzTone = 2.0f;
+        auto order = engine.order();
+        std::swap (order[2], order[4]);
+        engine.setOrder (order);
+        for (int i = 0; i < 12; ++i)
+            window.refresh();
+        check (window.presetChoice.getText() == "Doom (edited)", "a change shows");
+        check (window.savePreset ("doom").isNotEmpty() && window.savePreset ("  ").isNotEmpty(), "built-in names are protected");
+        check (window.savePreset ("Funeral <&>").isEmpty() && window.presetChoice.getText() == "Funeral <&>", "saving under a new name works");
+        choose (window, "Drone");
+    }
+    MainComponent window (settings, nullptr);
+    check (window.presetChoice.getText() == "Drone", "the last preset is remembered");
+    check (choose (window, "Funeral <&>") && juce::exactlyEqual (window.engine.fuzzTone.load(), 2.0f)
+               && window.engine.order()[2] == rack::Engine::Unit::fuzz && window.engine.octaveOn.load(),
+           "your own preset comes back with its order");
+    window.presets.remove ("Funeral <&>");
+    check (! window.presets.has ("Funeral <&>") && juce::exactlyEqual (window.engine.fuzzTone.load(), 2.0f), "deleting a preset keeps the sound");
+}
+
 void testQuietInput()
 {
     Session s;
@@ -457,6 +570,8 @@ int main (int argc, char* argv[])
     testRecovery();
     testRecording();
     testSettingsAreKept();
+    testRearranging();
+    testPresets();
     testQuietInput();
     testScaling();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
