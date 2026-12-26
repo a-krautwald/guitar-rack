@@ -472,7 +472,7 @@ void testRearranging()
 
         // Drag the reverb by its body to just left of the fuzz, with real mouse events.
         const auto source = juce::Desktop::getInstance().getMainMouseSource();
-        const juce::Point<float> grab (10.0f, 140.0f);
+        const juce::Point<float> grab (6.0f, 200.0f);
         const auto event = [&] (juce::Point<float> position)
         {
             const auto now = juce::Time::getCurrentTime();
@@ -494,10 +494,24 @@ void testRearranging()
         reverb.mouseUp (event (grab));
         check (window.engine.order() == expected, "a click doesn't move it");
 
-        // All of them in front of the amp.
+        // The amp goes anywhere too.
+        auto& amp = window.boardUnit (Unit::amp);
+        const auto dropAmp = [&] (juce::Point<int> centre) { amp.onDrag (centre - juce::Point<int> (amp.getWidth() / 2, amp.getHeight() / 2)); amp.onDrop(); window.resized(); };
+        dropAmp ({ 220, 300 });
+        check (window.engine.order().front() == Unit::amp, "the amp can go first");
+        dropAmp ({ 1380, 700 });
+        check (window.engine.order().back() == Unit::amp && amp.getY() == window.pedal (Unit::delay).getY(), "or last, in the lower row");
+        dropAmp ({ window.pedal (Unit::freeze).getBounds().getCentreX() + 10, 700 });
+        const auto order = window.engine.order();
+        check (std::find (order.begin(), order.end(), Unit::amp) - std::find (order.begin(), order.end(), Unit::freeze) == 1, "or between two pedals");
+        window.resized();
+        snapshot (window, "-amp-below");
+        dropAmp ({ 1380, 700 });
+
+        // All of them in one row.
         for (auto unit : { Unit::modulation, Unit::superFreeze, Unit::freeze, Unit::delay })
         {
-            window.pedal (unit).onDrag ({ 1300, 288 });
+            window.pedal (unit).onDrag ({ 1300, 160 });
             window.pedal (unit).onDrop();
         }
         check (window.engine.order().back() == Unit::amp, "every pedal can go before the amp");
@@ -506,6 +520,7 @@ void testRearranging()
     }
     MainComponent window (settings, nullptr);
     check (window.engine.order().back() == Unit::amp, "the order is remembered");
+    check (window.boardUnit (Unit::amp).getY() > window.pedal (Unit::fuzz).getY(), "and so are the rows");
     check (window.pedal (Unit::reverb).getX() < window.pedal (Unit::fuzz).getX() && window.pedal (Unit::reverb).getY() == window.pedal (Unit::fuzz).getY(),
            "and shown");
 }
@@ -581,6 +596,11 @@ void testBuildingABoard()
         window.pedal (Unit::freeze).sync();
         window.pedal (Unit::freeze).remove.onClick();
         check (! engine.freezeOn.load(), "and lets go when it's taken off");
+        window.keyPressed (juce::KeyPress ('6', {}, '6'));
+        window.boardUnit (Unit::amp).remove.onClick();
+        check (engine.board() == Units { Unit::octave, Unit::fuzz } && window.shelfItem (Unit::amp).isVisible(), "even the amp can go on the shelf");
+        window.shelfItem (Unit::amp).onClick();
+        check (engine.board() == Units { Unit::octave, Unit::fuzz, Unit::amp } && engine.ampOn.load(), "and comes back after the fuzz, switched on");
         window.resized();
         snapshot (window, "-small");
         check (window.savePreset ("Small").isEmpty(), "a board can be saved");
@@ -670,12 +690,33 @@ void testBoardsFrom090()
                 window.engine.fuzzTone = 9.0f;
         }
         settings.removeValue ("board");
-        settings.setValue ("order", Presets::describe ({ rack::Engine::usualOrder.begin(), rack::Engine::usualOrder.end() }));
+        settings.setValue ("order", "gate sustain octave overdrive fuzz amp modulation superFreeze freeze delay reverb");
         const auto window = std::make_unique<MainComponent> (settings, nullptr);
         return std::pair { window->engine.board().size(), window->presets.isEdited() };
     };
     check (open (false) == std::pair { size_t { 5 }, false }, "a built-in preset that was in use gets its new board");
     check (open (true) == std::pair { rack::Engine::numUnits, true }, "but a sound of your own keeps every pedal");
+}
+
+/** Version 0.11.0 saved the board without its rows. */
+void testBoardsFrom011()
+{
+    using Unit = rack::Engine::Unit;
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    settings.setValue ("board", "gate fuzz amp delay reverb");
+    settings.setValue ("preset", "Mine");
+    settings.setValue ("presets", "<PRESETS><PRESET name=\"Mine\"><VALUE id=\"board\" value=\"gate fuzz amp delay reverb\"/></PRESET></PRESETS>");
+    {
+        MainComponent window (settings, nullptr);
+        check (window.boardUnit (Unit::amp).getY() < window.pedal (Unit::delay).getY() && ! window.presets.isEdited(), "a board from 0.11.0 has its lower row after the amp");
+        for (auto unit : { Unit::gate, Unit::fuzz, Unit::amp, Unit::delay, Unit::reverb })
+            window.boardUnit (unit).remove.onClick();
+        check (window.engine.board().empty(), "a board can be cleared completely");
+        snapshot (window, "-nothing");
+    }
+    MainComponent window (settings, nullptr);
+    check (window.engine.board().empty(), "and stays that way after a restart");
 }
 
 void testPresetsFromBeforeSuperFreeze()
@@ -812,6 +853,7 @@ int main (int argc, char* argv[])
     testRearranging();
     testBuildingABoard();
     testBoardsFrom090();
+    testBoardsFrom011();
     testTempoStrip();
     testPresets();
     testPresetsFromBeforeSuperFreeze();

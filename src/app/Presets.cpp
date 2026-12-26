@@ -1,49 +1,76 @@
 #include "Presets.h"
 
-#include <set>
-
 namespace
 {
 constexpr std::array<const char*, rack::Engine::numUnits> unitNames { "gate", "sustain", "octave", "overdrive", "fuzz", "amp",
                                                                        "modulation", "freeze", "delay", "reverb", "superFreeze" };
 constexpr auto boardId = "board", oldOrderId = "order";
 using Units = std::vector<rack::Engine::Unit>;
+
+/** Rows from before the upper and lower row were yours to divide: the lower one starts after the amp, if that leaves room to turn the knobs. */
+Presets::Board divide (Units units)
+{
+    const auto amp = std::find (units.begin(), units.end(), rack::Engine::Unit::amp);
+    auto upper = static_cast<size_t> (amp - units.begin()) + (amp == units.end() ? 0 : 1);
+    if (upper > 7 || units.size() - upper > 7)
+        upper = (units.size() + 1) / 2;
+    return { std::move (units), upper };
+}
 } // namespace
 
-juce::String Presets::describe (const Units& board)
+/** The names in order, with a slash between the rows. */
+juce::String Presets::describe (const Board& board)
 {
     juce::StringArray names;
-    for (auto unit : board)
+    for (auto unit : board.units)
         names.add (unitNames[static_cast<size_t> (unit)]);
+    names.insert (static_cast<int> (juce::jmin (board.inUpperRow, board.units.size())), "/");
     return names.joinIntoString (" ");
 }
 
-std::optional<Units> Presets::readBoard (const juce::String& text)
+std::optional<Presets::Board> Presets::readBoard (const juce::String& text)
 {
     Units units;
-    for (const auto& name : juce::StringArray::fromTokens (text, " ", {}))
+    std::optional<size_t> upper;
+    const auto names = juce::StringArray::fromTokens (text, " ", {});
+    if (names.isEmpty())
+        return {};
+    for (const auto& name : names)
     {
+        if (name == "/")
+        {
+            upper = units.size();
+            continue;
+        }
         const auto found = std::find_if (unitNames.begin(), unitNames.end(), [&] (const char* n) { return name == n; });
         if (found == unitNames.end())
             return {};
-        units.push_back (static_cast<rack::Engine::Unit> (found - unitNames.begin()));
+        const auto unit = static_cast<rack::Engine::Unit> (found - unitNames.begin());
+        if (std::find (units.begin(), units.end(), unit) != units.end())
+            return {};
+        units.push_back (unit);
     }
-    if (std::find (units.begin(), units.end(), rack::Engine::Unit::amp) == units.end())
-        return {};
-    return units;
+    return upper ? Board { std::move (units), *upper } : divide (std::move (units));
 }
 
-std::optional<Units> Presets::readOldOrder (const juce::String& text)
+std::optional<Presets::Board> Presets::readOldOrder (const juce::String& text)
 {
-    const auto units = readBoard (text);
-    if (! units || std::set<rack::Engine::Unit> (units->begin(), units->end()).size() != units->size())
+    const auto old = readBoard (text);
+    if (! old)
         return {};
-    const auto all = rack::Engine::withTheRest (*units);
-    return Units (all.begin(), all.end());
+    const auto all = rack::Engine::withTheRest (old->units);
+    return divide ({ all.begin(), all.end() });
+}
+
+void Presets::setBoard (const Board& board)
+{
+    if (engine.setBoard (board.units))
+        inUpperRow = board.inUpperRow;
 }
 
 Presets::Presets (rack::Engine& e, juce::PropertiesFile& s) : engine (e), settings (s)
 {
+    setBoard (*readOldOrder ("amp"));
     const auto add = [this] (const juce::String& presetName, std::initializer_list<juce::NamedValueSet::NamedValue> changes)
     {
         // Starts from the defaults, so a preset only says what's special about it.
@@ -54,7 +81,7 @@ Presets::Presets (rack::Engine& e, juce::PropertiesFile& s) : engine (e), settin
         for (auto* p : engine.switches)
             if (belongs (p->id))
                 sound.set (p->id, p->defaultValue);
-        sound.set (boardId, describe ({ rack::Engine::usualOrder.begin(), rack::Engine::usualOrder.end() }));
+        sound.set (boardId, describe (*readOldOrder ("amp")));
         for (const auto& c : changes)
         {
             jassert (sound.contains (c.name));
@@ -64,12 +91,12 @@ Presets::Presets (rack::Engine& e, juce::PropertiesFile& s) : engine (e), settin
     };
 
     // Thick fuzz into a pushed amp, with a little octave for weight.
-    add ("Doom", { { boardId, "gate octave fuzz amp reverb" }, { "octaveOn", true }, { "octaveDown", 4.0 }, { "fuzzAmount", 7.0 }, { "fuzzTone", 4.0 },
+    add ("Doom", { { boardId, "gate octave fuzz amp / reverb" }, { "octaveOn", true }, { "octaveDown", 4.0 }, { "fuzzAmount", 7.0 }, { "fuzzTone", 4.0 },
                    { "ampGain", 4.5 }, { "ampBass", 6.5 }, { "ampMid", 5.5 }, { "ampPresence", 6.5 },
                    { "reverbOn", true }, { "reverbDecay", 2.5 }, { "reverbMix", 1.5 }, { "ampLevel", -2.0 } });
 
     // Thin and icy instead of thick: the overdrive cuts the lows before the amp, then everything drowns in space.
-    add ("Atmospheric black metal", { { boardId, "gate overdrive amp modulation delay reverb" }, { "fuzzOn", false }, { "overdriveOn", true }, { "overdriveDrive", 6.0 }, { "overdriveTone", 7.5 },
+    add ("Atmospheric black metal", { { boardId, "gate overdrive amp / modulation delay reverb" }, { "fuzzOn", false }, { "overdriveOn", true }, { "overdriveDrive", 6.0 }, { "overdriveTone", 7.5 },
                                       { "overdriveLevel", 6.0 }, { "ampGain", 8.0 }, { "ampBass", 3.5 }, { "ampMid", 5.0 },
                                       { "ampTreble", 6.5 }, { "ampPresence", 7.5 },
                                       { "modulationOn", true }, { "modulationSpeed", 2.0 }, { "modulationDepth", 3.5 },
@@ -77,13 +104,13 @@ Presets::Presets (rack::Engine& e, juce::PropertiesFile& s) : engine (e), settin
                                       { "reverbOn", true }, { "reverbDecay", 12.0 }, { "reverbTone", 6.0 }, { "reverbMix", 4.0 }, { "ampLevel", -6.0 } });
 
     // Endless and low. Freeze a chord with Space and play over it.
-    add ("Drone", { { boardId, "gate sustain octave fuzz amp superFreeze freeze delay reverb" }, { "sustainOn", true }, { "sustainAmount", 7.0 }, { "octaveOn", true }, { "octaveDown", 8.0 },
+    add ("Drone", { { boardId, "gate sustain octave fuzz amp / superFreeze freeze delay reverb" }, { "sustainOn", true }, { "sustainAmount", 7.0 }, { "octaveOn", true }, { "octaveDown", 8.0 },
                     { "fuzzAmount", 6.0 }, { "fuzzTone", 3.0 }, { "ampGain", 5.0 }, { "ampBass", 7.0 }, { "ampPresence", 6.0 },
                     { "gateRelease", 800.0 }, { "delayOn", true }, { "delayTime", 900.0 }, { "delayRepeats", 6.0 }, { "delayMix", 1.5 },
                     { "reverbOn", true }, { "reverbDecay", 20.0 }, { "reverbTone", 3.5 }, { "reverbMix", 3.5 }, { "ampLevel", -4.0 }, { "freezeFade", 3.0 } });
 
     // Just the amp, to build a board of your own from.
-    add (emptyBoardName, { { boardId, "amp" } });
+    add (emptyBoardName, { { boardId, "amp /" } });
 
     if (const auto xml = settings.getXmlValue ("presets"))
         for (const auto* child : xml->getChildIterator())
@@ -112,8 +139,8 @@ void Presets::complete (Sound& sound) const
     for (const auto* p : engine.switches)
         if (belongs (p->id) && ! sound.contains (p->id))
             sound.set (p->id, p->defaultValue);
-    if (! readBoard (sound[boardId].toString()))
-        sound.set (boardId, describe (readOldOrder (sound[oldOrderId].toString()).value_or (*readOldOrder ("amp"))));
+    const auto board = readBoard (sound[boardId].toString());
+    sound.set (boardId, describe (board ? *board : readOldOrder (sound[oldOrderId].toString()).value_or (*readOldOrder ("amp"))));
     sound.remove (oldOrderId);
 }
 
@@ -158,7 +185,7 @@ Presets::Sound Presets::capture() const
     for (const auto* p : engine.switches)
         if (belongs (p->id))
             sound.set (p->id, p->load());
-    sound.set (boardId, describe (engine.board()));
+    sound.set (boardId, describe (board()));
     return sound;
 }
 
@@ -170,8 +197,8 @@ void Presets::apply (const Sound& sound)
     for (auto* p : engine.switches)
         if (belongs (p->id))
             *p = static_cast<bool> (sound.getWithDefault (p->id, p->defaultValue));
-    if (const auto board = readBoard (sound[boardId].toString()))
-        engine.setBoard (*board);
+    if (const auto wanted = readBoard (sound[boardId].toString()))
+        setBoard (*wanted);
     if (! engine.isOnBoard (rack::Engine::Unit::freeze))
         engine.freezeOn = false;
 }
@@ -192,13 +219,13 @@ bool Presets::isEdited() const { return currentName.isEmpty() || ! same (capture
 
 void Presets::upgradeBoard()
 {
-    const auto before = engine.board();
+    const auto before = board();
     if (! isBuiltIn (currentName))
         return;
-    if (const auto board = readBoard (loaded[boardId].toString()))
-        engine.setBoard (*board);
+    if (const auto smaller = readBoard (loaded[boardId].toString()))
+        setBoard (*smaller);
     if (isEdited())
-        engine.setBoard (before);
+        setBoard (before);
 }
 
 bool Presets::load (const juce::String& wanted)

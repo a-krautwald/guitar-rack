@@ -204,6 +204,14 @@ void TempoStrip::paintLayers (juce::Graphics& g) const
     else
         g.drawText ("holds nothing", left.withTrimmedTop (18).withHeight (17), juce::Justification::left);
 
+    if (engine.superLayers.load() == 0)
+    {
+        g.setColour (dim);
+        g.setFont (label (14.5f));
+        g.drawText ("Super freeze layers show here", area, juce::Justification::centred);
+        return;
+    }
+
     // The super freeze: full strength in light blue, then the fade, with the time that's left
     const auto inBars = engine.superHoldTiming.synced.load();
     auto longest = engine.superHoldTiming.seconds (tempo) + engine.superFadeTiming.seconds (tempo);
@@ -234,12 +242,6 @@ void TempoStrip::paintLayers (juce::Graphics& g) const
         g.setColour (text);
         g.setFont (label (13.0f));
         g.drawText (length (hold + fade, inBars), cell.withLeft (track.getRight() + 5.0f), juce::Justification::centredLeft);
-    }
-    if (engine.superLayers.load() == 0)
-    {
-        g.setColour (dim);
-        g.setFont (label (14.5f));
-        g.drawText ("Super freeze layers show here", area.withTrimmedRight (46), juce::Justification::centred);
     }
 }
 

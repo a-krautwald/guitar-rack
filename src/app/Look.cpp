@@ -720,14 +720,17 @@ juce::Image paintPedal (Unit unit, int width, int height, float scale, bool on)
     const auto seed = 40 + static_cast<juce::int64> (unit);
     auto image = paintBox (width, height, scale, body, seed);
 
+    // The prints are drawn for a pedal this high.
+    constexpr auto printHeight = 252.0f;
+    const auto enlarged = static_cast<float> (height) / printHeight, printWidth = static_cast<float> (width) / enlarged;
     auto art = canvas (width, height, scale);
     {
         juce::Graphics g (art);
-        g.addTransform (juce::AffineTransform::scale (scale));
+        g.addTransform (juce::AffineTransform::scale (scale * enlarged));
         juce::Path inside;
-        inside.addRoundedRectangle (5.0f, 5.0f, static_cast<float> (width) - 10.0f, static_cast<float> (height) - 15.0f, 8.0f);
+        inside.addRoundedRectangle (4.0f, 4.0f, printWidth - 8.0f, printHeight - 12.0f, 6.5f);
         g.reduceClipRegion (inside);
-        Print p { g, { static_cast<float> (width) * 0.5f, switchY }, static_cast<float> (width), static_cast<float> (height), finish.print, body, juce::Random (seed) };
+        Print p { g, { printWidth * 0.5f, switchY }, printWidth, printHeight, finish.print, body, juce::Random (seed) };
         print (p, unit);
     }
 
@@ -739,7 +742,7 @@ juce::Image paintPedal (Unit unit, int width, int height, float scale, bool on)
         if (p.getAlpha() == 0)
             return;
         const auto wear = juce::jlimit (0.0f, 1.0f, (assets->blotches[Assets::index (x, y + 90)] - 0.24f) * 8.0f) * (0.82f + 0.18f * assets->grain[Assets::index (x, y)]);
-        const auto designY = static_cast<float> (y) / scale;
+        const auto designY = static_cast<float> (y) / (scale * enlarged);
         const auto quiet = juce::jmap (juce::jlimit (0.0f, 1.0f, (designY - 88.0f) / 30.0f), 0.42f, 1.0f)
                          * juce::jmap (juce::jlimit (0.0f, 1.0f, (designY - 186.0f) / 14.0f), 1.0f, 0.22f);
         p.multiplyAlpha (strength * wear * quiet);
@@ -762,8 +765,9 @@ juce::Image paintTuner (int width, int height, float scale)
 }
 
 //==============================================================================
-juce::Image paintAmp (int width, int height, float scale, bool on, juce::Rectangle<int> grille, juce::Rectangle<int> plate)
+juce::Image paintAmp (int width, int height, float scale, bool on)
 {
+    const auto grille = ampGrille ({ width, height }), plate = ampPlate ({ width, height });
     const juce::SharedResourcePointer<Assets> assets;
     auto image = canvas (width, height, scale);
     const auto r = Box (static_cast<float> (width), static_cast<float> (height)).reduced (1.0f);
@@ -790,11 +794,12 @@ juce::Image paintAmp (int width, int height, float scale, bool on, juce::Rectang
     {
         const auto x = cage.getX() + cage.getWidth() * (static_cast<float> (i) + 0.5f) / static_cast<float> (numValves);
         const auto isBig = i >= 1 && i <= 4;
-        const auto glass = Box (isBig ? 32.0f : 20.0f, isBig ? 92.0f : 58.0f).withCentre ({ x, cage.getBottom() - (isBig ? 36.0f : 20.0f) });
+        const auto room = cage.getWidth() / static_cast<float> (numValves);
+        const auto glass = Box (juce::jmin (room * 0.8f, isBig ? 30.0f : 19.0f), isBig ? 78.0f : 52.0f).withCentre ({ x, cage.getBottom() - (isBig ? 30.0f : 18.0f) });
         if (on)
         {
             const Point heart { x, cage.getBottom() - 26.0f };
-            const auto spread = isBig ? 62.0f : 34.0f;
+            const auto spread = juce::jmin (room * 1.3f, isBig ? 62.0f : 34.0f);
             juce::ColourGradient glow (juce::Colour (0xffff7a1e).withAlpha (isBig ? 0.85f : 0.6f), heart, juce::Colour (0x00b02000), heart.translated (spread, 0.0f), true);
             glow.addColour (0.35, juce::Colour (0xffd23a08).withAlpha (isBig ? 0.45f : 0.3f));
             g.setGradientFill (glow);

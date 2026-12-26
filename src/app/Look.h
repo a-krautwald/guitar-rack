@@ -37,10 +37,15 @@ private:
     float scale = 0.0f;
 };
 
+/** Pedals are this high, and as wide as there's room for. */
+constexpr int pedalHeight = 314;
 juce::Image paintPedal (rack::Engine::Unit, int width, int height, float scale, bool on);
 juce::Image paintTuner (int width, int height, float scale);
 constexpr int numValves = 6;
-juce::Image paintAmp (int width, int height, float scale, bool on, juce::Rectangle<int> grille, juce::Rectangle<int> plate);
+/** The parts of the amp that others need to find: the grille in front of the valves, and the plate with the knobs. */
+inline juce::Rectangle<int> ampGrille (juce::Rectangle<int> amp) { return amp.reduced (12).withHeight (88); }
+inline juce::Rectangle<int> ampPlate (juce::Rectangle<int> amp) { return amp.reduced (12).withTrimmedTop (96); }
+juce::Image paintAmp (int width, int height, float scale, bool on);
 /** The floor with a rug on it, and the empty board. */
 juce::Image paintFloor (int width, int height, juce::Rectangle<int> board, juce::Rectangle<int> shelf, std::initializer_list<juce::Rectangle<int>> panels);
 

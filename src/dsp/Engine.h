@@ -150,7 +150,7 @@ public:
     }
 
     /** Puts these on the board, in this order. The rest stay on the shelf, where they're silent whatever their switch says.
-        The amp is always there. Returns false, and changes nothing, if it's missing or if something is in the list twice. */
+        Returns false, and changes nothing, if something is in the list twice. */
     bool setBoard (const std::vector<Unit>& units)
     {
         std::uint64_t seen = 0;
@@ -160,8 +160,6 @@ public:
                 return false;
             seen |= bitOf (unit);
         }
-        if ((seen & bitOf (Unit::amp)) == 0)
-            return false;
         wanted = pack (withTheRest (units)) | seen;
         return true;
     }
@@ -392,7 +390,7 @@ private:
         if (overdriveFade.set (uses (Unit::overdrive, overdriveOn))) overdrive.reset();
         if (fuzzFade.set (uses (Unit::fuzz, fuzzOn)))           fuzz.reset();
         if (ampFade.set (uses (Unit::amp, ampOn)))             amp.reset();
-        if (cabinetFade.set (cabinetOn.load()))     cabinet.reset();
+        if (cabinetFade.set (uses (Unit::amp, cabinetOn)))     cabinet.reset();
 
         auto g = glides.begin();
         const auto next = [&g] (float target) { return (g++)->next (target); };

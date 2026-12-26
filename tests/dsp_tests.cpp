@@ -569,22 +569,22 @@ void testBoard()
     using Unit = rack::Engine::Unit;
     const auto engine = std::make_unique<rack::Engine>();
     check (engine->board().size() == rack::Engine::numUnits, "starts with everything on the board");
-    check (! engine->setBoard ({ Unit::fuzz }) && ! engine->setBoard ({ Unit::fuzz, Unit::amp, Unit::fuzz })
-               && engine->board().size() == rack::Engine::numUnits, "a board without an amp, or with a pedal twice, is ignored");
+    check (! engine->setBoard ({ Unit::fuzz, Unit::amp, Unit::fuzz })
+               && engine->board().size() == rack::Engine::numUnits, "a board with a pedal twice is ignored");
     const std::vector<Unit> small { Unit::fuzz, Unit::gate, Unit::amp, Unit::reverb };
     check (engine->setBoard (small) && engine->board() == small, "a small board keeps its order");
 
     // On the shelf a pedal is as good as switched off.
-    const auto play = [] (bool shelved)
+    const auto play = [] (bool shelved, bool withAmp = true)
     {
         const auto e = std::make_unique<rack::Engine>();
         for (auto* s : e->switches)
             *s = false;
         if (shelved)
         {
-            e->setBoard ({ Unit::amp });
+            e->setBoard (withAmp ? std::vector<Unit> { Unit::amp } : std::vector<Unit> {});
             for (auto* s : e->switches)
-                *s = s != &e->muted && s != &e->ampOn && s != &e->cabinetOn;
+                *s = s != &e->muted && (! withAmp || (s != &e->ampOn && s != &e->cabinetOn));
             e->freezeOn = true;
             e->triggerSuperFreeze();
         }
@@ -594,11 +594,11 @@ void testBoard()
         e->process (x.data(), y.data(), nullptr, static_cast<int> (x.size()));
         return y;
     };
-    const auto bare = play (false), shelved = play (true);
+    const auto bare = play (false), shelved = play (true), noAmp = play (true, false);
     auto difference = 0.0f;
     for (std::size_t i = 0; i < bare.size(); ++i)
-        difference = std::max (difference, std::abs (bare[i] - shelved[i]));
-    check (difference < 1.0e-6f, "pedals on the shelf leave the sound alone", difference);
+        difference = std::max (difference, std::max (std::abs (bare[i] - shelved[i]), std::abs (bare[i] - noAmp[i])));
+    check (difference < 1.0e-6f, "pedals on the shelf leave the sound alone, and so does the amp with its cabinet", difference);
 
     // Taking one off in the middle of a note doesn't click.
     const auto plain = std::make_unique<rack::Engine>();

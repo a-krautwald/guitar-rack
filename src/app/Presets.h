@@ -37,10 +37,19 @@ public:
     /** A built-in one with nothing but the amp. */
     static constexpr auto emptyBoardName = "Empty board";
 
-    static juce::String describe (const std::vector<rack::Engine::Unit>&);
-    static std::optional<std::vector<rack::Engine::Unit>> readBoard (const juce::String&);
+    /** What's on the board in the order of the signal, and how many of those are in the upper row. */
+    struct Board
+    {
+        std::vector<rack::Engine::Unit> units;
+        size_t inUpperRow = 0;
+    };
+    Board board() const { return { engine.board(), inUpperRow }; }
+    void setBoard (const Board&);
+
+    static juce::String describe (const Board&);
+    static std::optional<Board> readBoard (const juce::String&);
     /** Before 0.10.0 every pedal was always on the board, and only their order was saved. */
-    static std::optional<std::vector<rack::Engine::Unit>> readOldOrder (const juce::String&);
+    static std::optional<Board> readOldOrder (const juce::String&);
     /** The built-in presets have a smaller board since 0.10.0. If one was in use as it was, take over its new board. */
     void upgradeBoard();
 
@@ -53,6 +62,7 @@ private:
     bool belongs (const char* id) const;
     void complete (Sound&) const;
 
+    size_t inUpperRow = 0; // the engine has no use for it
     rack::Engine& engine;
     juce::PropertiesFile& settings;
     std::vector<std::pair<juce::String, Sound>> factory, saved;
