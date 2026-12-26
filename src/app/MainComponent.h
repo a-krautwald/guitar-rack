@@ -19,13 +19,14 @@ public:
 class Knob final : public juce::Component
 {
 public:
-    Knob (const juce::String& name, const juce::String& suffix, double min, double max, double defaultValue,
-          juce::Colour ink);
+    Knob (rack::Parameter&, juce::Colour ink);
     void resized() override;
+    void sync() { slider.setValue (parameter.load(), juce::dontSendNotification); }
 
     juce::Slider slider;
 
 private:
+    rack::Parameter& parameter;
     juce::Label label;
 };
 
@@ -33,8 +34,12 @@ private:
 class Footswitch final : public juce::Button
 {
 public:
-    explicit Footswitch (const juce::String& name);
+    Footswitch (rack::Switch&, const juce::String& name, const juce::String& key);
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+    void sync() { setToggleState (parameter.load(), juce::dontSendNotification); }
+
+private:
+    rack::Switch& parameter;
 };
 
 class LevelMeter final : public juce::Component
@@ -51,12 +56,12 @@ private:
 class TunerPedal final : public juce::Component
 {
 public:
-    TunerPedal();
+    explicit TunerPedal (rack::Switch&);
     void show (std::optional<rack::TunerReading>);
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    Footswitch footswitch { "Tuner" };
+    Footswitch footswitch;
 
 private:
     std::optional<rack::TunerReading> reading;
@@ -64,19 +69,37 @@ private:
     int recentCount = 0, silentFrames = 0;
 };
 
-class GatePedal final : public juce::Component
+/** Any pedal with up to three knobs and a footswitch. */
+class Pedal final : public juce::Component
 {
 public:
-    GatePedal();
+    Pedal (const juce::String& name, const juce::String& key, juce::Colour body, juce::Colour ink,
+           rack::Switch&, std::initializer_list<rack::Parameter*>);
     void paint (juce::Graphics&) override;
     void resized() override;
-    void setOpen (bool);
+    void setCaption (const juce::String&);
+    void sync();
 
-    Knob threshold, release;
-    Footswitch footswitch { "Noise gate" };
+    std::vector<std::unique_ptr<Knob>> knobs;
+    Footswitch footswitch;
 
 private:
-    bool open = false;
+    juce::Colour body, ink;
+    juce::String caption;
+};
+
+class AmpPanel final : public juce::Component
+{
+public:
+    explicit AmpPanel (rack::Engine&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void sync();
+
+    Footswitch ampSwitch, cabinetSwitch;
+
+private:
+    std::vector<std::unique_ptr<Knob>> knobs;
 };
 
 /** Scales the fixed layout to whatever size the window is, keeping its shape. */
@@ -110,7 +133,7 @@ public:
     static juce::File defaultRecordingsFolder();
 
     /** Everything is laid out at this size, and scaled to fit the window. */
-    static constexpr int designWidth = 960, designHeight = 540;
+    static constexpr int designWidth = 1440, designHeight = 810;
 
     std::function<void (bool)> onFullScreen;
     std::function<void()> onQuit;
@@ -186,7 +209,9 @@ private:
     LevelMeter inputMeter, outputMeter;
     Knob inputTrim, outputLevel;
     TunerPedal tunerPedal;
-    GatePedal gatePedal;
+    Pedal gatePedal, sustainPedal, octavePedal, overdrivePedal, fuzzPedal;
+    AmpPanel ampPanel;
+    const std::array<Pedal*, 5> pedals { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

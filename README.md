@@ -2,7 +2,19 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
-Version 0.2.0 passes a clean guitar through, with a tuner, a noise gate and quick recording. Planned next: octave, overdrive, fuzz and sustain with a basic amp and speaker, then long reverb, delay, modulation and freeze, then a board you can rearrange with presets.
+Version 0.3.0 has, in the order the signal passes through them:
+
+| Pedal | What it does |
+| --- | --- |
+| Tuner | Always on. Step on it to silence the output |
+| Noise gate | Silences hum between notes |
+| Sustain | Compressor that makes notes ring for longer |
+| Octave | Adds the notes an octave down. Works on chords |
+| Overdrive | Soft clipping that keeps the lows tight, in the style of a Tube Screamer |
+| Fuzz | Two clipping stages for a thick wall of sound, in the style of a Big Muff |
+| Amp and cabinet | Basic valve-style amp with tone controls, and a 4x12 speaker |
+
+Planned next: long reverb, delay, modulation and freeze, then a board you can rearrange with presets.
 
 ## Setting up
 
@@ -23,7 +35,8 @@ If something goes wrong with the soundcard, the details are in `%APPDATA%\Guitar
 | Key | Action |
 | --- | --- |
 | T | Tuner pedal: silences the output while you tune |
-| G | Noise gate on or off |
+| 1 to 5 | Pedals on or off, from left to right (G also works for the gate) |
+| 6, 7 | Amp, cabinet |
 | M | Mute |
 | R | Start or stop recording |
 | F11 | Switch between full screen and a window |

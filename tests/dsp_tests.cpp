@@ -110,22 +110,141 @@ void testGate()
     check (worst < 1.0e-3f, "open gate leaves the note alone", worst);
 }
 
+std::vector<float> sine (double hz, double rate, double seconds, double level)
+{
+    std::vector<float> out (static_cast<std::size_t> (rate * seconds));
+    for (std::size_t i = 0; i < out.size(); ++i)
+        out[i] = static_cast<float> (level * std::sin (2.0 * rack::pi * hz * static_cast<double> (i) / rate));
+    return out;
+}
+
+/** The level of one frequency in the last half of a signal. */
+double levelAt (const std::vector<float>& y, double hz, double rate)
+{
+    double re = 0.0, im = 0.0, total = 0.0;
+    const auto start = y.size() / 2;
+    for (std::size_t i = start; i < y.size(); ++i)
+    {
+        const auto window = 0.5 - 0.5 * std::cos (2.0 * rack::pi * static_cast<double> (i - start) / static_cast<double> (y.size() - start));
+        const auto angle = 2.0 * rack::pi * hz * static_cast<double> (i) / rate;
+        re += window * static_cast<double> (y[i]) * std::cos (angle);
+        im += window * static_cast<double> (y[i]) * std::sin (angle);
+        total += window;
+    }
+    return 2.0 * std::sqrt (re * re + im * im) / total;
+}
+
+void testOversampler()
+{
+    for (double hz : { 100.0, 5000.0, 15000.0 })
+    {
+        rack::Oversampler o;
+        auto x = sine (hz, 48000.0, 0.5, 0.5);
+        for (auto& s : x)
+            s = o.process (s, [] (float v) { return v; });
+        check (std::abs (levelAt (x, hz, 48000.0) - 0.5) < 0.005, "oversampling is flat", hz);
+    }
+
+    // Hard clipping of a high note: folded-back tones must be far below the note itself.
+    rack::Oversampler o;
+    auto x = sine (2500.0, 48000.0, 0.5, 1.0);
+    for (auto& s : x)
+        s = o.process (s, [] (float v) { return std::tanh (20.0f * v); });
+    double worst = 0.0;
+    for (double hz = 500.0; hz < 15000.0; hz += 250.0)
+        if (std::fmod (hz, 2500.0) != 0.0)
+            worst = std::max (worst, levelAt (x, hz, 48000.0));
+    check (worst < 0.003 * levelAt (x, 2500.0, 48000.0), "distortion doesn't fold back", worst);
+}
+
+void testOctave()
+{
+    for (double rate : { 44100.0, 96000.0 })
+    {
+        double lowest = 10.0, highest = 0.0;
+        for (double hz = 82.41; hz < 1000.0; hz *= 1.12)
+        {
+            rack::Octave octave;
+            octave.prepare (rate);
+            octave.set (0.0f, 1.0f);
+            auto x = sine (hz, rate, 0.8, 0.2);
+            for (auto& s : x)
+                s = octave.process (s);
+            const auto level = levelAt (x, hz / 2.0, rate) / 0.2;
+            lowest = std::min (lowest, level);
+            highest = std::max (highest, level);
+            check (levelAt (x, hz, rate) < 0.05 * 0.2, "no trace of the original note", hz);
+        }
+        check (lowest > 0.85 && highest < 1.15, "every note comes out as loud an octave down", lowest);
+    }
+
+    // An E5 power chord: each of its notes needs its own octave.
+    rack::Octave octave;
+    octave.prepare (44100.0);
+    octave.set (0.0f, 1.0f);
+    const auto e2 = sine (82.41, 44100.0, 1.5, 0.1), b2 = sine (123.47, 44100.0, 1.5, 0.1), e3 = sine (164.81, 44100.0, 1.5, 0.1);
+    std::vector<float> y (e2.size());
+    for (std::size_t i = 0; i < y.size(); ++i)
+        y[i] = octave.process (e2[i] + b2[i] + e3[i]);
+    for (double hz : { 41.205, 61.735, 82.405 })
+        check (levelAt (y, hz, 44100.0) > 0.05, "a power chord keeps all its notes", hz);
+}
+
+void testPedals()
+{
+    // Any setting of any pedal must stay finite and in range, and footswitches must not click.
+    const auto engine = std::make_unique<rack::Engine>();
+    engine->prepare (44100.0);
+    engine->outputDb = 0.0f;
+    const auto note = pluck (82.41, 44100.0, 1.0);
+    std::vector<float> y (note.size());
+    std::mt19937 random (4);
+    for (int round = 0; round < 40; ++round)
+    {
+        for (auto* p : engine->parameters)
+            if (p != &engine->outputDb)
+                *p = p->min + (p->max - p->min) * static_cast<float> (random() % 5) / 4.0f;
+        for (auto* s : engine->switches)
+            *s = random() % 2 == 0;
+        engine->muted = false;
+        const auto length = 4410;
+        engine->process (note.data() + (round % 8) * length, y.data(), nullptr, length);
+        for (int i = 0; i < length; ++i)
+            check (std::isfinite (y[static_cast<std::size_t> (i)]) && std::abs (y[static_cast<std::size_t> (i)]) <= 1.0f, "output is sane at any setting", round);
+    }
+
+    for (auto* s : engine->switches)
+        *s = s->defaultValue;
+    for (auto* p : engine->parameters)
+        *p = p->defaultValue;
+    engine->outputDb = 0.0f;
+    std::vector<float> hush (44100), out (44100);
+    engine->process (hush.data(), out.data(), nullptr, 44100);
+    engine->process (hush.data(), out.data(), nullptr, 44100);
+    float loudest = 0.0f;
+    for (auto v : out)
+        loudest = std::max (loudest, std::abs (v));
+    check (loudest < 1.0e-4f, "silence in is silence out, even with the fuzz on", loudest);
+}
+
 void testEngine()
 {
     const auto engine = std::make_unique<rack::Engine>();
     engine->prepare (48000.0);
+    for (auto* s : engine->switches)
+        *s = false;
     engine->outputDb = 0.0f;
-    engine->gateOn = false;
 
     auto note = pluck (110.0, 48000.0, 1.0);
     std::vector<float> left (note.size()), right (note.size());
     const auto run = [&] { engine->process (note.data(), left.data(), right.data(), static_cast<int> (note.size())); };
 
     run();
+    // The oversampler delays everything by a fixed 36.5 samples, which is under a millisecond.
     float worst = 0.0f;
     for (std::size_t i = 24000; i < note.size(); ++i)
-        worst = std::max (worst, std::abs (left[i] - note[i]));
-    check (worst < 1.0e-4f, "clean path is transparent at 0 dB", worst);
+        worst = std::max (worst, std::abs (left[i] - 0.5f * (note[i - 36] + note[i - 37])));
+    check (worst < 3.0e-3f, "clean path is transparent at 0 dB", worst);
     check (left == right, "mono goes to both speakers");
 
     engine->tunerOn = true;
@@ -153,6 +272,9 @@ int main()
 {
     testTuner();
     testGate();
+    testOversampler();
+    testOctave();
+    testPedals();
     testEngine();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;

@@ -57,8 +57,8 @@ private:
             setUsingNativeTitleBar (true);
             setContentOwned (new ScaledView (std::move (main)), true);
             setResizable (true, false);
-            setResizeLimits (720, 405, 16384, 16384);
-            centreWithSize (getWidth(), getHeight());
+            setResizeLimits (800, 450, 16384, 16384);
+            centreWithSize (1152, 648);
             if (const auto saved = settings.getValue ("window"); saved.isNotEmpty())
                 restoreWindowStateFromString (saved);
 
@@ -94,7 +94,7 @@ private:
                     desktop.setKioskModeComponent (nullptr);
                     setUsingNativeTitleBar (true);
                     if (! restoreWindowStateFromString (settings.getValue ("window")))
-                        centreWithSize (MainComponent::designWidth, MainComponent::designHeight);
+                        centreWithSize (1152, 648);
                 }
             }
             component->setFullScreen (on);

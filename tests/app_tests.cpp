@@ -177,6 +177,13 @@ struct Session
     explicit Session (Machine m = {}) : window (settings, std::make_unique<FakeManager> (m), recordings) {}
     ~Session() { recordings.deleteRecursively(); }
 
+    /** Clean guitar, so that levels are easy to check. */
+    void bypassEverything()
+    {
+        for (auto* p : window.engine.switches)
+            *p = false;
+    }
+
     float run (double seconds, bool frozen = false)
     {
         float peak = 0.0f;
@@ -346,6 +353,7 @@ float loudest (const juce::File& file, double& seconds)
 void testRecording()
 {
     Session s;
+    s.bypassEverything();
     s.run (0.5);
     s.window.mute.setToggleState (true, juce::sendNotificationSync);
     s.window.engine.inputTrimDb = 6.0f;
@@ -367,6 +375,22 @@ void testRecording()
     check (juce::exactlyEqual (wetSeconds, s.window.recorder.seconds()) && wetSeconds > 2.0 && juce::exactlyEqual (wetSeconds, drySeconds), "both files are the right length");
     check (std::abs (wetPeak - 0.4f) < 0.01f, "the main file has the processed sound, whatever the mute and output level");
     check (std::abs (dryPeak - 0.2f) < 0.001f, "the dry file has the guitar alone");
+}
+
+void testSettingsAreKept()
+{
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    {
+        MainComponent window (settings, nullptr);
+        window.engine.fuzzTone = 8.5f;
+        window.engine.octaveOn = true;
+        window.engine.cabinetOn = false;
+    }
+    MainComponent window (settings, nullptr);
+    check (std::abs (window.engine.fuzzTone.load() - 8.5f) < 0.01f && window.engine.octaveOn.load() && ! window.engine.cabinetOn.load(),
+           "knobs and pedals are remembered");
+    check (window.keyPressed (juce::KeyPress ('3', {}, '3')) && ! window.engine.octaveOn.load(), "number keys work the pedals");
 }
 
 void testScaling()
@@ -414,6 +438,7 @@ int main (int argc, char* argv[])
     testUpgradeFromSaved128();
     testRecovery();
     testRecording();
+    testSettingsAreKept();
     testScaling();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;
