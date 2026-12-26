@@ -35,13 +35,13 @@ struct FakeDevice final : juce::AudioIODevice
     juce::StringArray getInputChannelNames() override      { return { "In 1", "In 2" }; }
     juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
     juce::Array<int> getAvailableBufferSizes() override    { return { 64, 128, 256, 512 }; }
-    int getDefaultBufferSize() override                    { return getTypeName() == "ASIO" ? driverSize : 512; }
+    int getDefaultBufferSize() override                    { return seenSize; }
     bool hasControlPanel() const override                  { return getTypeName() == "ASIO"; }
     bool showControlPanel() override
     {
         driverSize = 128;
         resetWanted = true;
-        return false;
+        return panelBlocks;
     }
 
     /** What JUCE does half a second after a driver asks for a reset. */
@@ -53,10 +53,9 @@ struct FakeDevice final : juce::AudioIODevice
         const auto size = buffer;
         const auto in = inputs, out = outputs;
         close();
-        open (in, out, 48000.0, panelUsed() ? driverSize : size);
+        open (in, out, 48000.0, size);
         start (c);
     }
-    bool panelUsed() const { return driverSize == 128; }
 
     juce::String open (const juce::BigInteger& in, const juce::BigInteger& out, double, int size) override
     {
@@ -67,8 +66,9 @@ struct FakeDevice final : juce::AudioIODevice
         inputs.setRange (2, 32, false);
         outputs.setRange (numOutputs, 32, false);
         buffer = size;
-        // A fussy driver objects to every size but its own, each time it's opened.
-        resetWanted = getTypeName() == "ASIO" && (size != driverSize || alwaysResets);
+        // As in the log from a real UR22C: until it's let go of completely, the driver goes on reporting the
+        // old size and asking for resets.
+        resetWanted = getTypeName() == "ASIO" && (size != seenSize || seenSize != driverSize || alwaysResets);
         opened = true;
         openDevice = this;
         ++timesOpened;
@@ -124,7 +124,8 @@ struct FakeDevice final : juce::AudioIODevice
     juce::String inputName;
     int numOutputs, buffer = 0;
     bool fails, opened = false, resetWanted = false;
-    static inline bool alwaysResets = false;
+    static inline bool alwaysResets = false, panelBlocks = false;
+    const int seenSize = getTypeName() == "ASIO" ? driverSize : 512;
     double t = 0.0;
     juce::BigInteger inputs, outputs;
     juce::AudioIODeviceCallback* callback = nullptr;
@@ -207,19 +208,30 @@ void testSteinbergDriver()
     check (s.run (0.5) > 0.03f, "the guitar is audible");
     check (s.window.noticeAction.getButtonText() == "Driver settings", "a large buffer is pointed out");
     s.window.noticeAction.onClick();
-    s.run (2.0);
-    check (openDevice->buffer == 128, "a size chosen in the driver's settings is picked up");
+    s.run (5.0);
+    check (openDevice != nullptr && openDevice->buffer == 128, "a size chosen in the driver's settings is picked up");
     check (s.window.notice.getText().isEmpty(), "with nothing left to warn about");
     const auto before = timesOpened;
     s.run (10.0);
     check (timesOpened == before, "and stays stable");
-    driverSize = 512;
-    openDevice->buffer = 512;
 
     s.window.outputChoice.setSelectedId (2, juce::sendNotificationSync);
     check (openDevice->outputs[2] && openDevice->outputs[3] && ! openDevice->outputs[0], "outputs 3-4 can be chosen");
     check (s.window.outputChoice.getText() == "Outputs 3-4", "and are shown as chosen");
     check (s.run (0.5) > 0.03f, "and play the guitar");
+    driverSize = 512;
+}
+
+void testBlockingDriverPanel()
+{
+    FakeDevice::panelBlocks = true;
+    Session s;
+    s.run (0.1);
+    s.window.noticeAction.onClick();
+    s.run (3.0);
+    check (openDevice != nullptr && openDevice->buffer == 128, "a new size is picked up from a panel that blocks too");
+    FakeDevice::panelBlocks = false;
+    driverSize = 512;
 }
 
 void testNoDriver()
@@ -294,14 +306,14 @@ void testFussyDriver()
     check (openDevice != nullptr && openDevice->buffer == 128, "128 can still be forced in Audio settings");
     auto before = timesOpened;
     s.run (20.0);
-    check (timesOpened - before <= 3, "a driver that rejects it isn't restarted for ever");
+    check (timesOpened - before <= 4, "a driver that rejects it isn't restarted for ever");
     check (openDevice != nullptr && openDevice->buffer == 512, "the driver's own size is restored");
     check (s.run (0.5) > 0.03f, "and the guitar is audible");
 
     FakeDevice::alwaysResets = true;
     s.window.soundcards()->closeAudioDevice();
     s.window.soundcards()->restartLastAudioDevice();
-    s.run (10.0);
+    s.run (25.0);
     check (openDevice == nullptr && s.window.noticeAction.getButtonText() == "Try again", "a driver that never settles is stopped, with a message");
     FakeDevice::alwaysResets = false;
     s.window.noticeAction.onClick();
@@ -393,6 +405,7 @@ int main (int argc, char* argv[])
         snapshotFile = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
 
     testSteinbergDriver();
+    testBlockingDriverPanel();
     testNoDriver();
     testFailingDriver();
     testSwitchingFromWindowsAudio();

@@ -143,7 +143,7 @@ private:
     void switchToSoundcardDriver();
     void restartSoundcard();
     void showDriverSettings();
-    void stopRestartLoop();
+    void reopenAfterPause();
     std::unique_ptr<juce::XmlElement> savedSoundcard() const;
     void chooseOutput();
     void updateNotice();
@@ -167,13 +167,17 @@ private:
 
     rack::InputWatchdog watchdog;
     juce::String driverAvailable, driverError; // an ASIO driver that could be used instead of Windows audio
-    enum class Notice { none, noSoundcard, slowDriver, bigBuffer, unstable, muted } shownNotice = Notice::none;
+    enum class Notice { none, noSoundcard, reopening, slowDriver, bigBuffer, unstable, muted } shownNotice = Notice::none;
 
     // The same configuration starting again and again means that the driver keeps rejecting it.
     juce::String lastStart;
     double firstStartTime = 0.0;
-    int identicalStarts = 0;
-    bool gaveUp = false;
+    int identicalStarts = 0, reopenAttempts = 0;
+    bool gaveUp = false, driverSettingsChanged = false;
+
+    // Set while the soundcard is closed for a moment, to give its driver time to take on new settings.
+    std::unique_ptr<juce::XmlElement> reopenState;
+    double reopenIn = 0.0;
 
     juce::Label title;
     juce::TextButton audioSettings { "Audio settings" }, fullScreen { "Full screen" }, quit { "Quit" }, openRecordings { "Open folder" };

@@ -6,6 +6,11 @@ const juce::Colour stage { 0xff161518 }, panel { 0xff222025 }, text { 0xffe6e0d4
 const juce::Colour bone { 0xffcfc6b0 }, oxide { 0xff7a2e23 }, ink { 0xff1d1a17 };
 const juce::Colour amber { 0xffffa62b }, green { 0xff7fd069 }, red { 0xffff4b3a };
 
+void log (const juce::String& message)
+{
+    juce::Logger::writeToLog (juce::Time::getCurrentTime().toString (false, true, true, true) + "  " + message);
+}
+
 juce::Font font (float height, bool bold = false)
 {
     return juce::Font (juce::FontOptions (height, bold ? juce::Font::bold : juce::Font::plain));
@@ -347,6 +352,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
             case Notice::bigBuffer:   showDriverSettings(); break;
             case Notice::unstable:    openSoundcard(); break;
             case Notice::muted:       mute.setToggleState (false, juce::sendNotification); break;
+            case Notice::reopening:
             case Notice::none:        break;
         }
     };
@@ -552,13 +558,26 @@ void MainComponent::refresh()
     if (devices != nullptr && devices->getCurrentAudioDevice() != nullptr && settingsWindow == nullptr
         && watchdog.shouldRestart (1.0 / 30.0, rate))
     {
-        juce::Logger::writeToLog ("The soundcard stopped sending input, restarting it");
+        log ("The soundcard stopped sending input, restarting it");
         identicalStarts = 0;
         restartSoundcard();
     }
 
-    if (identicalStarts >= 3)
-        stopRestartLoop();
+    if (reopenState != nullptr)
+    {
+        reopenIn -= 1.0 / 30.0;
+        if (reopenIn <= 0.0)
+        {
+            const auto state = std::move (reopenState);
+            devices->initialise (2, 2, state.get(), false);
+            updateDeviceInfo();
+        }
+    }
+    else if (identicalStarts >= (driverSettingsChanged ? 2 : 3))
+    {
+        log ("The driver keeps resetting");
+        reopenAfterPause();
+    }
 
     updateRecording();
     updateNotice();
@@ -577,21 +596,21 @@ void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
     {
         lastStart = description;
         firstStartTime = now;
-        identicalStarts = 0;
+        identicalStarts = reopenAttempts = 0;
     }
     ++identicalStarts;
 
     juce::StringArray sizes;
     for (auto size : device->getAvailableBufferSizes())
         sizes.add (juce::String (size));
-    juce::Logger::writeToLog ("Started " + description + ", driver prefers " + juce::String (device->getDefaultBufferSize())
+    log ("Started " + description + ", driver prefers " + juce::String (device->getDefaultBufferSize())
                               + ", latency in " + juce::String (device->getInputLatencyInSamples()) + " out "
                               + juce::String (device->getOutputLatencyInSamples()) + ", sizes " + sizes.joinIntoString (" "));
 }
 
 void MainComponent::audioDeviceError (const juce::String& message)
 {
-    juce::Logger::writeToLog ("Soundcard error: " + message);
+    log ("Soundcard error: " + message);
 }
 
 void MainComponent::audioDeviceIOCallbackWithContext (const float* const* in, int numIn, float* const* out, int numOut,
@@ -616,7 +635,7 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* in, in
 void MainComponent::openSoundcard()
 {
     gaveUp = false;
-    identicalStarts = 0;
+    identicalStarts = reopenAttempts = 0;
     for (auto* type : devices->getAvailableDeviceTypes())
         type->scanForDevices();
 
@@ -670,7 +689,7 @@ bool MainComponent::openSoundcardDriver (const juce::String& name)
         driverError = "it didn't open";
     if (driverError.isNotEmpty())
     {
-        juce::Logger::writeToLog (name + " didn't open: " + driverError);
+        log (name + " didn't open: " + driverError);
         return false;
     }
 
@@ -739,9 +758,10 @@ void MainComponent::showDriverSettings()
     settings.setValue ("driverSettingsOffered", true); // once, as some computers need a large buffer
     if (auto* device = devices->getCurrentAudioDevice())
     {
-        juce::Logger::writeToLog ("Opening the driver's settings");
+        log ("Opening the driver's settings");
+        driverSettingsChanged = true;
         if (device->showControlPanel()) // false when the panel is a separate window; the driver then asks for a reset itself
-            restartSoundcard();
+            reopenAfterPause();
     }
 }
 
@@ -754,29 +774,28 @@ std::unique_ptr<juce::XmlElement> MainComponent::savedSoundcard() const
     return saved;
 }
 
-void MainComponent::stopRestartLoop()
+/** After its buffer size is changed, the Steinberg driver keeps reporting the old size, and asking for resets, until
+    it has been let go of completely. So close it, wait, and start afresh. */
+void MainComponent::reopenAfterPause()
 {
-    auto* device = devices->getCurrentAudioDevice();
-    if (device == nullptr)
-        return;
-
-    const auto usingOwnSize = device->getCurrentBufferSizeSamples() == device->getDefaultBufferSize();
-    juce::Logger::writeToLog ("Restart loop at " + juce::String (device->getCurrentBufferSizeSamples()) + " samples, driver prefers "
-                              + juce::String (device->getDefaultBufferSize()));
-    auto state = devices->createStateXml();
-    devices->closeAudioDevice();
     identicalStarts = 0;
+    driverSettingsChanged = false;
+    reopenState = devices->createStateXml();
+    devices->closeAudioDevice();
 
-    if (usingOwnSize || state == nullptr)
+    if (reopenState == nullptr || ++reopenAttempts > 3)
     {
+        log ("Giving up on the soundcard");
+        reopenState.reset();
         gaveUp = true;
     }
     else
     {
-        state->removeAttribute ("audioDeviceBufferSize");
-        devices->initialise (2, 2, state.get(), false);
+        if (reopenState->getStringAttribute ("deviceType") == "ASIO")
+            reopenState->removeAttribute ("audioDeviceBufferSize");
+        reopenIn = reopenAttempts; // seconds
+        log ("Closed the soundcard, reopening in " + juce::String (reopenAttempts) + " s");
     }
-    watchdog.opened();
     updateDeviceInfo();
 }
 
@@ -841,7 +860,7 @@ void MainComponent::updateDeviceInfo()
 
     if (device == nullptr)
     {
-        status.setText ("No soundcard. Plug it in and press Reconnect, or pick one in Audio settings.", juce::dontSendNotification);
+        status.setText (reopenState != nullptr ? juce::String() : "No soundcard. Plug it in and press Reconnect, or pick one in Audio settings.", juce::dontSendNotification);
         return;
     }
 
@@ -896,6 +915,11 @@ void MainComponent::updateNotice()
     if (devices == nullptr)
     {
         shownNotice = Notice::none;
+    }
+    else if (reopenState != nullptr)
+    {
+        shownNotice = Notice::reopening;
+        message = "Restarting the soundcard";
     }
     else if (device == nullptr && gaveUp)
     {
