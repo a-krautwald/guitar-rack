@@ -474,8 +474,8 @@ void AmpPanel::paint (juce::Graphics& g)
 {
     const auto on = ampSwitch.getToggleState();
     const auto plate = getLocalBounds().reduced (16).removeFromBottom (118);
-    const auto grille = getLocalBounds().reduced (16).withTrimmedBottom (126);
-    faces[on ? 1 : 0].draw (g, getLocalBounds(), [=] (int width, int height, float scale) { return paintAmp (width, height, scale, on, grille, plate); });
+    const auto grille = this->grille();
+    faces[on ? 1 : 0].draw (g, getLocalBounds(), [on, grille, plate] (int width, int height, float scale) { return paintAmp (width, height, scale, on, grille, plate); });
 
     // Name plate
     const auto badge = juce::Rectangle<int> (92, 34).withPosition (grille.getX() + 14, grille.getY() + 10).toFloat();
@@ -577,6 +577,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     superFreezePedal.knobs[0]->slider.setTooltip ("How long each layer stays before it starts to fade");
     superFreezePedal.knobs[1]->slider.setTooltip ("How long the fade takes");
     gatePedal.knobs[0]->slider.setTooltip ("Turn up until the hum stops when you're not playing");
+    addAndMakeVisible (steam);
     addChildComponent (noticeAction);
     addChildComponent (quit);
 
@@ -732,6 +733,7 @@ void MainComponent::resized()
 
     tunerPedal.setBounds (182, 64, 384, 212);
     ampPanel.setBounds (580, 64, 838, 212);
+    steam.setBounds (ampPanel.getX(), 0, ampPanel.getWidth(), ampPanel.getY() + ampPanel.grille().getBottom());
     layOutPedals (false);
 }
 
@@ -1088,6 +1090,15 @@ void MainComponent::refresh()
         inputTicks = 0;
     }
     outputMeter.update (engine.takeOutputPeak());
+    if (const auto size = valveHeat.feed (engine.takeAmpDrive(), 1.0f / 30.0f); size > 0.0f)
+    {
+        // Out through the grille above one of the big valves in the middle
+        const auto grille = ampPanel.grille().toFloat().translated (0.0f, static_cast<float> (ampPanel.getY()));
+        const auto spacing = grille.getWidth() / static_cast<float> (look::numValves);
+        const auto valve = juce::Random::getSystemRandom().nextInt (4) + 2;
+        steam.puff (grille.withTrimmedTop (22.0f).withX (grille.getX() + spacing * static_cast<float> (valve)).withWidth (spacing), size);
+    }
+    steam.advance (1.0f / 30.0f);
 
     if (devices != nullptr && devices->getCurrentAudioDevice() != nullptr && settingsWindow == nullptr
         && watchdog.shouldRestart (1.0 / 30.0, rate))

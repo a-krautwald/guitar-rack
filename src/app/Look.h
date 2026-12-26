@@ -39,6 +39,7 @@ private:
 
 juce::Image paintPedal (rack::Engine::Unit, int width, int height, float scale, bool on);
 juce::Image paintTuner (int width, int height, float scale);
+constexpr int numValves = 8;
 juce::Image paintAmp (int width, int height, float scale, bool on, juce::Rectangle<int> grille, juce::Rectangle<int> plate);
 /** The floor with a rug on it, and the empty board. */
 juce::Image paintFloor (int width, int height, juce::Rectangle<int> board, std::initializer_list<juce::Rectangle<int>> panels);

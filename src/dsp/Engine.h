@@ -178,6 +178,8 @@ public:
     /** Highest level since the last call. The input is measured before the trim, so it shows the soundcard's own level. */
     float takeInputPeak()  { return inputPeak.exchange (0.0f); }
     float takeOutputPeak() { return outputPeak.exchange (0.0f); }
+    /** How hard the amp was driven since the last call, from 0 to about 1. */
+    float takeAmpDrive()   { return ampDrive.exchange (0.0f); }
 
     /** Transparent up to -2 dBFS, then rounds off so that nothing leaves above full scale. */
     static float limit (float x)
@@ -419,6 +421,7 @@ private:
 
         raise (inputPeak, inPeak);
         raise (outputPeak, outPeak);
+        raise (ampDrive, amp.takeHardest());
     }
 
     static float middle (Stereo s) { return 0.5f * (s.left + s.right); }
@@ -597,6 +600,6 @@ private:
     bool frozen = false;
     float rate = 44100.0f, freezeLevel = 0.0f, freezeGain = 1.0f, superGain = 1.0f, freezeStep = 0.0f, delayWet = 0.0f, reverbWet = 0.0f;
     float smoothing = 0.0f, fadeStep = 0.0f, trim = 0.0f, output = 0.0f;
-    std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f };
+    std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f }, ampDrive { 0.0f };
 };
 } // namespace rack

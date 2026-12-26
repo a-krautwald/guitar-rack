@@ -428,6 +428,38 @@ void testSettingsAreKept()
     check (window.engine.superLayers.load() == 0, "C clears it");
 }
 
+void testSteam()
+{
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    MainComponent window (settings, nullptr);
+    window.prepare (48000.0);
+    std::vector<float> in (1600), left (in), right (in); // a frame's worth
+    const auto play = [&] (float seconds, float volume)
+    {
+        for (int frame = 0; frame < juce::roundToInt (30.0f * seconds); ++frame)
+        {
+            for (size_t i = 0; i < in.size(); ++i)
+                in[i] = volume * std::sin (0.0125f * static_cast<float> (i));
+            window.engine.process (in.data(), left.data(), right.data(), static_cast<int> (in.size()));
+            window.refresh();
+        }
+    };
+
+    window.engine.fuzzOn = false;
+    play (4.0f, 0.004f);
+    check (window.steam.count() == 0, "a quiet guitar leaves the valves cool");
+    play (8.0f, 0.3f);
+    check (window.steam.count() > 0, "playing hard makes them steam");
+    snapshot (window, "-steam");
+    check (window.steam.count() < 100, "but not without limit");
+    play (15.0f, 0.0f);
+    check (window.steam.count() == 0, "and they cool down again");
+    window.engine.ampOn = false;
+    play (8.0f, 0.3f);
+    check (window.steam.count() == 0, "an amp that's off doesn't steam");
+}
+
 void testRearranging()
 {
     using Unit = rack::Engine::Unit;
@@ -607,6 +639,7 @@ int main (int argc, char* argv[])
     testRecovery();
     testRecording();
     testSettingsAreKept();
+    testSteam();
     testRearranging();
     testPresets();
     testPresetsFromBeforeSuperFreeze();

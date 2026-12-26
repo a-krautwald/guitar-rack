@@ -786,10 +786,9 @@ juce::Image paintAmp (int width, int height, float scale, bool on, juce::Rectang
     g.saveState();
     g.reduceClipRegion (grille);
     g.fillAll (juce::Colour (0xff070505));
-    constexpr int valves = 8;
-    for (int i = 0; i < valves; ++i)
+    for (int i = 0; i < numValves; ++i)
     {
-        const auto x = cage.getX() + cage.getWidth() * (static_cast<float> (i) + 0.5f) / valves;
+        const auto x = cage.getX() + cage.getWidth() * (static_cast<float> (i) + 0.5f) / static_cast<float> (numValves);
         const auto isBig = i >= 2 && i <= 5;
         const auto glass = Box (isBig ? 30.0f : 18.0f, isBig ? 60.0f : 40.0f).withCentre ({ x, cage.getBottom() - (isBig ? 24.0f : 14.0f) });
         if (on)

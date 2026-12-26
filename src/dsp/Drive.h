@@ -2,6 +2,8 @@
 
 #include "Filters.h"
 
+#include <utility>
+
 namespace rack
 {
 /** The three distortions work at the oversampled rate. Knobs run from 0 to 10. */
@@ -128,16 +130,20 @@ public:
     {
         constexpr float bias = 0.2f, atRest = 0.19737532f; // tanh (bias)
         x = std::tanh (gain * rumble.process (x) + bias) - atRest;
+        hardest = std::max (hardest, std::abs (x));
         x = smooth.lowPass (coupling.process (x));
         x = high.process (middle.process (low.process (x)));
         return level * presence.process (std::tanh (power * x));
     }
 
+    /** How hard the first valve was driven since the last call: about 1 when it distorts heavily. */
+    float takeHardest() { return std::exchange (hardest, 0.0f); }
+
 private:
     double rate = 176400.0;
     Biquad rumble, coupling, low, middle, high, presence;
     OnePole smooth;
-    float gain = 1.0f, power = 1.0f, level = 0.16f;
+    float gain = 1.0f, power = 1.0f, level = 0.16f, hardest = 0.0f;
 };
 
 /** A closed-back 4x12 heard through a close microphone, as an equaliser. Without it, distortion is all fizz. */

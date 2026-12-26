@@ -3,6 +3,7 @@
 #include "Look.h"
 #include "Presets.h"
 #include "Recorder.h"
+#include "Steam.h"
 #include "dsp/Engine.h"
 #include "dsp/InputWatchdog.h"
 #include "dsp/Tuner.h"
@@ -141,6 +142,7 @@ public:
     void sync();
 
     Footswitch ampSwitch, cabinetSwitch;
+    juce::Rectangle<int> grille() const { return getLocalBounds().reduced (16).withTrimmedBottom (126); }
 
 private:
     std::vector<std::unique_ptr<Knob>> knobs;
@@ -191,6 +193,7 @@ public:
     void refresh();
     juce::AudioDeviceManager* soundcards() { return devices.get(); }
 
+    Steam steam; // rises from the amp when it's driven hard
     juce::ComboBox inputChoice, outputChoice, presetChoice;
     juce::TextButton mute { "Mute" };
     juce::Label notice, status;
@@ -278,6 +281,7 @@ private:
     TunerPedal tunerPedal;
     Pedal gatePedal, sustainPedal, octavePedal, overdrivePedal, fuzzPedal, modulationPedal, superFreezePedal, freezePedal, delayPedal, reverbPedal;
     AmpPanel ampPanel;
+    ValveHeat valveHeat;
     const std::array<Pedal*, 10> pedals { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal,
                                          &modulationPedal, &superFreezePedal, &freezePedal, &delayPedal, &reverbPedal };
     std::array<std::vector<Pedal*>, 2> rows; // before the amp, and after it

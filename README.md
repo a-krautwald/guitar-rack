@@ -2,7 +2,7 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
-Version 0.8.0 has these, in the order the signal passes through them until you move them:
+Version 0.9.0 has these, in the order the signal passes through them until you move them:
 
 | Pedal | What it does |
 | --- | --- |
@@ -12,7 +12,7 @@ Version 0.8.0 has these, in the order the signal passes through them until you m
 | Octave | Adds the notes an octave down. Works on chords |
 | Overdrive | Soft clipping that keeps the lows tight, in the style of a Tube Screamer |
 | Fuzz | Two clipping stages for a thick wall of sound, in the style of a Big Muff |
-| Amp and cabinet | Basic valve-style amp with tone controls, and a 4x12 speaker |
+| Amp and cabinet | Basic valve-style amp with tone controls, and a 4x12 speaker. The valves steam when you drive them hard |
 | Modulation | Chorus, phaser or tremolo |
 | Super freeze | Every press holds what you're playing as a new layer, up to eight. Each stays for the **Hold** time, then fades out over the **Fade** time |
 | Freeze | Holds the sound of the moment as an endless drone to play over. **Add** layers what you're playing on top |
