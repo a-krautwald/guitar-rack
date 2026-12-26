@@ -510,6 +510,109 @@ void testRearranging()
            "and shown");
 }
 
+void testBuildingABoard()
+{
+    using Unit = rack::Engine::Unit;
+    using Units = std::vector<Unit>;
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    {
+        MainComponent window (settings, nullptr);
+        auto& engine = window.engine;
+        engine.fuzzTone = 8.0f;
+        window.presets.save ("Mine");
+        check (! window.shelfItem (Unit::fuzz).isVisible(), "a pedal on the board isn't on the shelf");
+        window.pedal (Unit::fuzz).remove.onClick();
+        check (! engine.isOnBoard (Unit::fuzz) && ! window.pedal (Unit::fuzz).isVisible() && window.shelfItem (Unit::fuzz).isVisible(), "the cross puts a pedal on the shelf");
+        check (window.presets.isEdited(), "which counts as a change to the preset");
+        const auto wasOn = engine.fuzzOn.load();
+        window.keyPressed (juce::KeyPress ('5', {}, '5'));
+        check (engine.fuzzOn.load() == wasOn, "its key does nothing there");
+        engine.fuzzOn = false;
+        window.pedal (Unit::fuzz).sync();
+        window.shelfItem (Unit::fuzz).onClick();
+        check (engine.order() == rack::Engine::usualOrder && engine.fuzzOn.load() && juce::exactlyEqual (engine.fuzzTone.load(), 8.0f),
+               "a click puts it back in its place, on, with its knobs as they were");
+
+        // Drag one down to the shelf.
+        auto& delay = window.pedal (Unit::delay);
+        delay.onDrag ({ delay.getX(), 700 });
+        snapshot (window, "-to-shelf");
+        check (engine.isOnBoard (Unit::delay), "nothing happens until it's dropped");
+        delay.onDrop();
+        check (! engine.isOnBoard (Unit::delay), "a pedal can be dragged to the shelf");
+
+        window.presets.load (Presets::emptyBoardName);
+        window.resized();
+        check (engine.board() == Units { Unit::amp }, "the empty board has just the amp");
+    }
+    {
+        MainComponent window (settings, nullptr);
+        auto& engine = window.engine;
+        check (engine.board() == Units { Unit::amp }, "an empty board stays empty after a restart");
+        snapshot (window, "-empty");
+
+        // Onto the board from the shelf, with real mouse events.
+        juce::Component& item = window.shelfItem (Unit::reverb);
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const juce::Point<float> grab (10.0f, 10.0f);
+        const auto event = [&] (juce::Point<float> position, bool moved)
+        {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent (source, position, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &item, &item, now, grab, now, 1, moved);
+        };
+        const auto target = juce::Point<int> (500, 280) - item.getPosition();
+        item.mouseDown (event (grab, false));
+        item.mouseDrag (event (target.toFloat(), true));
+        check (window.pedal (Unit::reverb).isVisible() && window.pedal (Unit::reverb).getBounds().contains (500, 280), "a pedal from the shelf follows the mouse");
+        item.mouseUp (event (target.toFloat(), true));
+        check (engine.board() == Units { Unit::reverb, Unit::amp } && engine.reverbOn.load(), "and lands where it's dropped, switched on");
+        item.mouseDown (event (grab, false));
+        item.mouseDrag (event (target.toFloat(), true));
+        item.mouseDrag (event (grab.translated (20.0f, 5.0f), true));
+        item.mouseUp (event (grab.translated (20.0f, 5.0f), true));
+        check (engine.board() == Units { Unit::amp }, "dropping it back on the shelf leaves it there");
+
+        for (auto unit : { Unit::fuzz, Unit::freeze, Unit::octave })
+            window.shelfItem (unit).onClick();
+        check (engine.board() == Units { Unit::octave, Unit::fuzz, Unit::amp, Unit::freeze }, "clicked pedals go in their usual order");
+        check (! engine.freezeOn.load(), "a freeze doesn't grab the sound when it's added");
+        engine.freezeOn = true;
+        window.pedal (Unit::freeze).sync();
+        window.pedal (Unit::freeze).remove.onClick();
+        check (! engine.freezeOn.load(), "and lets go when it's taken off");
+        window.resized();
+        snapshot (window, "-small");
+        check (window.savePreset ("Small").isEmpty(), "a board can be saved");
+        window.presets.load ("Mine");
+        check (engine.board().size() == rack::Engine::numUnits, "a preset brings its whole board");
+        window.presets.load ("Small");
+        check (engine.board() == Units { Unit::octave, Unit::fuzz, Unit::amp }, "or its small one");
+    }
+}
+
+/** Version 0.9.0 always had every pedal on the board. */
+void testBoardsFrom090()
+{
+    const auto open = [] (bool edited)
+    {
+        juce::TemporaryFile file;
+        juce::PropertiesFile settings (file.getFile(), {});
+        {
+            MainComponent window (settings, nullptr);
+            window.presets.load ("Doom");
+            if (edited)
+                window.engine.fuzzTone = 9.0f;
+        }
+        settings.removeValue ("board");
+        settings.setValue ("order", Presets::describe ({ rack::Engine::usualOrder.begin(), rack::Engine::usualOrder.end() }));
+        const auto window = std::make_unique<MainComponent> (settings, nullptr);
+        return std::pair { window->engine.board().size(), window->presets.isEdited() };
+    };
+    check (open (false) == std::pair { size_t { 5 }, false }, "a built-in preset that was in use gets its new board");
+    check (open (true) == std::pair { rack::Engine::numUnits, true }, "but a sound of your own keeps every pedal");
+}
+
 void testPresetsFromBeforeSuperFreeze()
 {
     juce::TemporaryFile file;
@@ -553,6 +656,7 @@ void testPresets()
             window.resized();
             snapshot (window, "-" + name);
         }
+        choose (window, "Drone");
         check (engine.reverbOn.load() && engine.reverbSeconds.load() > 15.0f, "Drone has a long reverb");
         check (juce::exactlyEqual (engine.outputDb.load(), -20.0f) && juce::exactlyEqual (engine.gateThresholdDb.load(), -50.0f),
                "presets leave the output level and gate threshold alone");
@@ -641,6 +745,8 @@ int main (int argc, char* argv[])
     testSettingsAreKept();
     testSteam();
     testRearranging();
+    testBuildingABoard();
+    testBoardsFrom090();
     testPresets();
     testPresetsFromBeforeSuperFreeze();
     testQuietInput();

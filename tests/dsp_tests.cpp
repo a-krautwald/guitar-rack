@@ -563,6 +563,60 @@ void testOrder()
         steepest = std::max (steepest, std::abs (y[i] - y[i - 1]));
     check (steepest < 0.012f && std::abs (y[29999] - x[29999]) < 1.0e-3f, "changing the order doesn't click", steepest);
 }
+
+void testBoard()
+{
+    using Unit = rack::Engine::Unit;
+    const auto engine = std::make_unique<rack::Engine>();
+    check (engine->board().size() == rack::Engine::numUnits, "starts with everything on the board");
+    check (! engine->setBoard ({ Unit::fuzz }) && ! engine->setBoard ({ Unit::fuzz, Unit::amp, Unit::fuzz })
+               && engine->board().size() == rack::Engine::numUnits, "a board without an amp, or with a pedal twice, is ignored");
+    const std::vector<Unit> small { Unit::fuzz, Unit::gate, Unit::amp, Unit::reverb };
+    check (engine->setBoard (small) && engine->board() == small, "a small board keeps its order");
+
+    // On the shelf a pedal is as good as switched off.
+    const auto play = [] (bool shelved)
+    {
+        const auto e = std::make_unique<rack::Engine>();
+        for (auto* s : e->switches)
+            *s = false;
+        if (shelved)
+        {
+            e->setBoard ({ Unit::amp });
+            for (auto* s : e->switches)
+                *s = s != &e->muted && s != &e->ampOn && s != &e->cabinetOn;
+            e->freezeOn = true;
+            e->triggerSuperFreeze();
+        }
+        e->prepare (44100.0);
+        const auto x = sine (110.0, 44100.0, 1.0, 0.2);
+        std::vector<float> y (x.size());
+        e->process (x.data(), y.data(), nullptr, static_cast<int> (x.size()));
+        return y;
+    };
+    const auto bare = play (false), shelved = play (true);
+    auto difference = 0.0f;
+    for (std::size_t i = 0; i < bare.size(); ++i)
+        difference = std::max (difference, std::abs (bare[i] - shelved[i]));
+    check (difference < 1.0e-6f, "pedals on the shelf leave the sound alone", difference);
+
+    // Taking one off in the middle of a note doesn't click.
+    const auto plain = std::make_unique<rack::Engine>();
+    for (auto* s : plain->switches)
+        *s = false;
+    plain->sustainOn = true;
+    plain->outputDb = 0.0f;
+    plain->prepare (44100.0);
+    const auto x = sine (110.0, 44100.0, 1.0, 0.3);
+    std::vector<float> y (x.size());
+    plain->process (x.data(), y.data(), nullptr, 22050);
+    plain->setBoard ({ Unit::amp });
+    plain->process (x.data() + 22050, y.data() + 22050, nullptr, 22050);
+    auto before = 0.0f, after = 0.0f;
+    for (std::size_t i = 15000; i < 40000; ++i)
+        (i < 22050 ? before : after) = std::max (i < 22050 ? before : after, std::abs (y[i] - y[i - 1]));
+    check (after < 1.3f * std::max (before, 0.0047f), "taking a pedal off doesn't click", after / before);
+}
 } // namespace
 
 int main()
@@ -577,6 +631,7 @@ int main()
     testEngine();
     testSuperFreeze();
     testOrder();
+    testBoard();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;
 }

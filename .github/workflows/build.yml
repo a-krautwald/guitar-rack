@@ -50,7 +50,7 @@ jobs:
           Copy-Item assets/fonts/*.txt package/fonts
       - uses: actions/upload-artifact@v4
         with:
-          name: GuitarRack-0.9.0-windows-x64
+          name: GuitarRack-0.10.0-windows-x64
           path: package
       - uses: actions/upload-artifact@v4
         with:

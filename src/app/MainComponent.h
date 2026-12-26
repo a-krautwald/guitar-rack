@@ -99,6 +99,14 @@ private:
     look::Picture face;
 };
 
+/** A small round button that takes a pedal off the board. */
+class RemoveButton final : public juce::Button
+{
+public:
+    explicit RemoveButton (const juce::String& pedalName);
+    void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+};
+
 /** Any pedal with a row of knobs and a footswitch. Drag it by its body to move it. */
 class Pedal final : public juce::Component
 {
@@ -123,6 +131,7 @@ public:
     std::function<void (juce::Point<int> topLeft)> onDrag; // where it would like to be, in the parent
     std::function<void()> onDrop;
     std::function<bool()> isMoving;
+    RemoveButton remove;
 
 private:
     std::vector<std::unique_ptr<StompButton>> stomps;
@@ -131,6 +140,24 @@ private:
     juce::Colour ink;
     juce::String caption;
     std::array<look::Picture, 2> faces; // bypassed, and on
+};
+
+/** A pedal that isn't in use, small. Click it to put it on the board, or drag it to where it should go. */
+class ShelfItem final : public juce::Button
+{
+public:
+    explicit ShelfItem (Pedal&);
+    void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+
+    Pedal& pedal;
+    std::function<void (juce::Point<int> mouse)> onDrag; // in the parent
+    std::function<void()> onDrop;
+
+private:
+    bool dragging = false;
+    look::Picture picture;
 };
 
 class AmpPanel final : public juce::Component
@@ -142,9 +169,10 @@ public:
     void sync();
 
     Footswitch ampSwitch, cabinetSwitch;
-    juce::Rectangle<int> grille() const { return getLocalBounds().reduced (16).withTrimmedBottom (126); }
+    juce::Rectangle<int> grille() const { return getLocalBounds().reduced (12).removeFromLeft (300); }
 
 private:
+    juce::Rectangle<int> plate() const { return getLocalBounds().reduced (12).withTrimmedLeft (310); }
     std::vector<std::unique_ptr<Knob>> knobs;
     std::array<look::Picture, 2> faces; // off, and on
 };
@@ -202,6 +230,11 @@ public:
     /** Saves the sound under this name. Returns what's wrong with the name, or nothing. */
     juce::String savePreset (const juce::String& name);
     Pedal& pedal (rack::Engine::Unit);
+    ShelfItem& shelfItem (rack::Engine::Unit);
+
+    /** Puts a pedal from the shelf in its usual place on the board, switched on. */
+    void addPedal (Pedal&);
+    void removePedal (Pedal&);
 
 private:
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int,
@@ -236,6 +269,13 @@ private:
     void drag (Pedal&, juce::Point<int> topLeft);
     void drop();
     bool nudge (juce::KeyPress);
+    bool isOnBoard (const Pedal&) const;
+    void useRows();
+    void switchOnIfNew (Pedal&);
+    juce::Path signalPath() const;
+    void drawSignalPath (juce::Graphics&) const;
+    /** Where a pedal is, or is on its way to, or will land when it's dropped. */
+    juce::Rectangle<float> placeOf (const Pedal&) const;
     void addToFreeze();
     StompButton* superTrigger = nullptr;
     void loadSettings();
@@ -285,7 +325,9 @@ private:
     const std::array<Pedal*, 10> pedals { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal,
                                          &modulationPedal, &superFreezePedal, &freezePedal, &delayPedal, &reverbPedal };
     std::array<std::vector<Pedal*>, 2> rows; // before the amp, and after it
+    std::array<std::unique_ptr<ShelfItem>, 10> shelfItems;
     Pedal* dragged = nullptr;
+    bool draggedToShelf = false;
     juce::Rectangle<int> slot; // where the dragged pedal will land
     juce::ComponentAnimator animator;
     juce::TextButton savePresetButton { "Save" };

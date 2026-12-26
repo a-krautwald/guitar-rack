@@ -11,6 +11,7 @@
 #include "SuperFreeze.h"
 #include "Sustain.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -119,13 +120,53 @@ public:
             seen |= static_cast<std::size_t> (unit) < numUnits ? 1u << static_cast<unsigned> (unit) : 0u;
         if (seen != (1u << numUnits) - 1)
             return false;
-        wantedOrder = pack (newOrder);
+        wanted = pack (newOrder) | (wanted.load() & ~orderBits);
         return true;
+    }
+
+    /** Puts these on the board, in this order. The rest stay on the shelf, where they're silent whatever their switch says.
+        The amp is always there. Returns false, and changes nothing, if it's missing or if something is in the list twice. */
+    bool setBoard (const std::vector<Unit>& units)
+    {
+        std::uint64_t seen = 0;
+        for (auto unit : units)
+        {
+            if (static_cast<std::size_t> (unit) >= numUnits || (seen & bitOf (unit)) != 0)
+                return false;
+            seen |= bitOf (unit);
+        }
+        if ((seen & bitOf (Unit::amp)) == 0)
+            return false;
+        wanted = pack (withTheRest (units)) | seen;
+        return true;
+    }
+
+    /** What's on the board, in the order the signal passes through it. */
+    std::vector<Unit> board() const
+    {
+        std::vector<Unit> units;
+        for (auto unit : order())
+            if (isOnBoard (unit))
+                units.push_back (unit);
+        return units;
+    }
+
+    bool isOnBoard (Unit unit) const { return (wanted.load() & bitOf (unit)) != 0; }
+
+    /** Adds the units that are missing, each after the one it usually follows. */
+    static Order withTheRest (std::vector<Unit> units)
+    {
+        for (std::size_t i = 0; i < numUnits; ++i)
+            if (std::find (units.begin(), units.end(), usualOrder[i]) == units.end())
+                units.insert (i == 0 ? units.begin() : std::find (units.begin(), units.end(), usualOrder[i - 1]) + 1, usualOrder[i]);
+        Order o {};
+        std::copy_n (units.begin(), numUnits, o.begin());
+        return o;
     }
 
     Order order() const
     {
-        const auto packed = wantedOrder.load();
+        const auto packed = wanted.load();
         Order o {};
         for (std::size_t i = 0; i < numUnits; ++i)
             o[i] = static_cast<Unit> ((packed >> (4 * i)) & 15u);
@@ -192,7 +233,11 @@ public:
     }
 
 private:
-    /** Four bits a unit, the first one lowest, so that a whole order changes at once. */
+    static constexpr std::uint64_t orderBits = (std::uint64_t { 1 } << (4 * numUnits)) - 1;
+    static constexpr std::uint64_t bitOf (Unit unit) { return std::uint64_t { 1 } << (4 * numUnits + static_cast<std::size_t> (unit)); }
+    static constexpr std::uint64_t everything = ((std::uint64_t { 1 } << numUnits) - 1) << (4 * numUnits);
+
+    /** Four bits a unit, the first one lowest, so that a whole order changes at once. Above them, a bit for each unit that's on the board. */
     static constexpr std::uint64_t pack (const Order& o)
     {
         std::uint64_t packed = 0;
@@ -267,8 +312,9 @@ private:
 
     void arrange()
     {
-        arranged = wantedOrder.load();
-        chain = order();
+        arranged = wanted.load() & orderBits;
+        for (std::size_t i = 0; i < numUnits; ++i)
+            chain[i] = static_cast<Unit> ((arranged >> (4 * i)) & 15u);
         numGroups = 0;
         auto open = false;
         for (const auto unit : chain)
@@ -297,17 +343,19 @@ private:
     {
         if (arrangeGain <= 0.0f)
             arrange();
-        rearranging = wantedOrder.load() != arranged;
+        const auto now = wanted.load();
+        rearranging = (now & orderBits) != arranged;
+        const auto uses = [now] (Unit unit, const Switch& on) { return (now & bitOf (unit)) != 0 && on.load(); };
 
         gate.setThreshold (gateThresholdDb.load());
         gate.setRelease (gateReleaseMs.load());
 
-        gateFade.set (gateOn.load());
-        if (sustainFade.set (sustainOn.load()))     sustain.reset();
-        if (octaveFade.set (octaveOn.load()))       octave.reset();
-        if (overdriveFade.set (overdriveOn.load())) overdrive.reset();
-        if (fuzzFade.set (fuzzOn.load()))           fuzz.reset();
-        if (ampFade.set (ampOn.load()))             amp.reset();
+        gateFade.set (uses (Unit::gate, gateOn));
+        if (sustainFade.set (uses (Unit::sustain, sustainOn)))     sustain.reset();
+        if (octaveFade.set (uses (Unit::octave, octaveOn)))       octave.reset();
+        if (overdriveFade.set (uses (Unit::overdrive, overdriveOn))) overdrive.reset();
+        if (fuzzFade.set (uses (Unit::fuzz, fuzzOn)))           fuzz.reset();
+        if (ampFade.set (uses (Unit::amp, ampOn)))             amp.reset();
         if (cabinetFade.set (cabinetOn.load()))     cabinet.reset();
 
         auto g = glides.begin();
@@ -328,13 +376,13 @@ private:
         if (fuzzFade.isActive())      fuzz.set (f1, f2, f3);
         if (ampFade.isActive())       amp.set (a1, a2, a3, a4, a5, a6);
 
-        if (modulationFade.set (modulationOn.load())) modulation.reset();
+        if (modulationFade.set (uses (Unit::modulation, modulationOn))) modulation.reset();
         if (modulationFade.isActive())
             modulation.set (static_cast<Modulation::Type> (std::lround (modulationType.load())), m1, m2);
 
         // These two fade their input, not their output, so that they ring on when switched off.
-        delayFade.set (delayOn.load());
-        reverbFade.set (reverbOn.load());
+        delayFade.set (uses (Unit::delay, delayOn));
+        reverbFade.set (uses (Unit::reverb, reverbOn));
         const auto delayStarts = delayTail.set (delayFade.isActive());
         if (delayTail.isActive())
             delay.set (e1, e2, e3);
@@ -348,7 +396,7 @@ private:
         reverbWet = 0.1f * r3;
 
         freezeGain = toGain (z1);
-        const auto hold = freezeOn.load();
+        const auto hold = uses (Unit::freeze, freezeOn);
         if (hold && ! frozen)
         {
             if (freezeLevel <= 0.0f)
@@ -361,9 +409,10 @@ private:
 
         superGain = toGain (z2);
         superFreeze.set (superHold.load(), superFade.load());
-        if (superCleared.exchange (false))
+        const auto superIsHere = (now & bitOf (Unit::superFreeze)) != 0;
+        if (superCleared.exchange (false) || ! superIsHere)
             superFreeze.release();
-        if (superTriggered.exchange (false))
+        if (superTriggered.exchange (false) && superIsHere)
             superFreeze.trigger();
         superLayers = superFreeze.layers();
         freezeLayers = hold ? freeze.layers() : 0;
@@ -591,7 +640,7 @@ private:
     Order chain = usualOrder;
     std::array<DirtGroup, 3> groups;
     std::size_t numGroups = 0;
-    std::atomic<std::uint64_t> wantedOrder { pack (usualOrder) };
+    std::atomic<std::uint64_t> wanted { pack (usualOrder) | everything };
     std::uint64_t arranged = 0;
     bool rearranging = false;
     float arrangeGain = 1.0f;

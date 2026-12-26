@@ -61,7 +61,7 @@ namespace
 juce::Font fontOf (const juce::Typeface::Ptr& typeface, float height) { return juce::Font (juce::FontOptions (typeface).withHeight (height)); }
 
 /** Where the artwork centres, behind the footswitch. */
-constexpr float switchY = 156.0f;
+constexpr float switchY = 152.0f;
 
 juce::Image canvas (int width, int height, float scale)
 {
@@ -741,7 +741,7 @@ juce::Image paintPedal (Unit unit, int width, int height, float scale, bool on)
         const auto wear = juce::jlimit (0.0f, 1.0f, (assets->blotches[Assets::index (x, y + 90)] - 0.24f) * 8.0f) * (0.82f + 0.18f * assets->grain[Assets::index (x, y)]);
         const auto designY = static_cast<float> (y) / scale;
         const auto quiet = juce::jmap (juce::jlimit (0.0f, 1.0f, (designY - 88.0f) / 30.0f), 0.42f, 1.0f)
-                         * juce::jmap (juce::jlimit (0.0f, 1.0f, (designY - 192.0f) / 14.0f), 1.0f, 0.22f);
+                         * juce::jmap (juce::jlimit (0.0f, 1.0f, (designY - 186.0f) / 14.0f), 1.0f, 0.22f);
         p.multiplyAlpha (strength * wear * quiet);
     });
 
@@ -789,11 +789,11 @@ juce::Image paintAmp (int width, int height, float scale, bool on, juce::Rectang
     for (int i = 0; i < numValves; ++i)
     {
         const auto x = cage.getX() + cage.getWidth() * (static_cast<float> (i) + 0.5f) / static_cast<float> (numValves);
-        const auto isBig = i >= 2 && i <= 5;
-        const auto glass = Box (isBig ? 30.0f : 18.0f, isBig ? 60.0f : 40.0f).withCentre ({ x, cage.getBottom() - (isBig ? 24.0f : 14.0f) });
+        const auto isBig = i >= 1 && i <= 4;
+        const auto glass = Box (isBig ? 32.0f : 20.0f, isBig ? 92.0f : 58.0f).withCentre ({ x, cage.getBottom() - (isBig ? 36.0f : 20.0f) });
         if (on)
         {
-            const Point heart { x, cage.getBottom() - 16.0f };
+            const Point heart { x, cage.getBottom() - 26.0f };
             const auto spread = isBig ? 62.0f : 34.0f;
             juce::ColourGradient glow (juce::Colour (0xffff7a1e).withAlpha (isBig ? 0.85f : 0.6f), heart, juce::Colour (0x00b02000), heart.translated (spread, 0.0f), true);
             glow.addColour (0.35, juce::Colour (0xffd23a08).withAlpha (isBig ? 0.45f : 0.3f));
@@ -873,7 +873,7 @@ juce::Image paintAmp (int width, int height, float scale, bool on, juce::Rectang
     return image;
 }
 
-juce::Image paintFloor (int width, int height, juce::Rectangle<int> board, std::initializer_list<juce::Rectangle<int>> panels)
+juce::Image paintFloor (int width, int height, juce::Rectangle<int> board, juce::Rectangle<int> shelf, std::initializer_list<juce::Rectangle<int>> panels)
 {
     const juce::SharedResourcePointer<Assets> assets;
     auto image = canvas (width, height, 1.0f);
@@ -946,6 +946,16 @@ juce::Image paintFloor (int width, int height, juce::Rectangle<int> board, std::
     }
     g.setColour (juce::Colour (0xff3a3738));
     g.drawRoundedRectangle (b.reduced (1.0f), 7.0f, 2.0f);
+
+    // The shelf: a plank with a lip along its front
+    const auto plank = shelf.toFloat();
+    g.setColour (juce::Colours::black.withAlpha (0.6f));
+    g.fillRoundedRectangle (plank, 6.0f);
+    const auto lip = plank.withTrimmedTop (plank.getHeight() - 7.0f);
+    g.setGradientFill ({ juce::Colour (0xff5a4433), lip.getTopLeft(), juce::Colour (0xff20160f), lip.getBottomLeft(), false });
+    g.fillRoundedRectangle (lip, 2.0f);
+    g.setColour (juce::Colour (0xff3a3738));
+    g.drawRoundedRectangle (plank.reduced (0.5f), 6.0f, 1.0f);
 
     for (const auto& area : panels)
     {
@@ -1064,6 +1074,51 @@ void drawLight (juce::Graphics& g, Point centre, bool on)
     g.fillEllipse (lens);
     g.setColour (juce::Colours::white.withAlpha (on ? 0.8f : 0.3f));
     g.fillEllipse (Box (2.6f, 2.0f).withCentre (centre.translated (-1.8f, -2.2f)));
+}
+
+void drawCable (juce::Graphics& g, const juce::Path& path)
+{
+    const auto stroke = [&] (float width, juce::Colour colour, float down = 0.0f)
+    {
+        g.setColour (colour);
+        g.strokePath (path, juce::PathStrokeType (width, juce::PathStrokeType::curved), juce::AffineTransform::translation (0.0f, down));
+    };
+    stroke (12.0f, juce::Colours::black.withAlpha (0.55f), 3.0f);
+    stroke (10.0f, juce::Colour (0xff3d140b));
+    stroke (7.5f, juce::Colour (0xffa83c1c));
+    stroke (2.0f, juce::Colour (0xffe08a5c).withAlpha (0.55f), -1.8f);
+}
+
+void drawPlug (juce::Graphics& g, Point centre)
+{
+    const auto r = Box (5.0f, 19.0f).withCentre (centre);
+    g.setGradientFill ({ juce::Colour (0xffe0dcd3), r.getTopLeft(), juce::Colour (0xff57534f), r.getBottomLeft(), false });
+    g.fillRoundedRectangle (r, 1.0f);
+}
+
+void drawArrow (juce::Graphics& g, Point centre, float angle)
+{
+    juce::Path arrow;
+    arrow.startNewSubPath (-4.5f, -8.5f);
+    arrow.lineTo (6.5f, 0.0f);
+    arrow.lineTo (-4.5f, 8.5f);
+    arrow.closeSubPath();
+    arrow.applyTransform (juce::AffineTransform::rotation (angle).translated (centre));
+    g.setColour (stage);
+    g.strokePath (arrow, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved));
+    g.setColour (juce::Colour (0xffffd9a0));
+    g.fillPath (arrow);
+}
+
+void drawCross (juce::Graphics& g, Box area, bool highlighted)
+{
+    g.setColour (highlighted ? juce::Colour (0xff9c1f12) : stage);
+    g.fillEllipse (area);
+    g.setColour (bone.withAlpha (highlighted ? 1.0f : 0.7f));
+    g.drawEllipse (area.reduced (0.6f), 1.2f);
+    const auto x = area.reduced (area.getWidth() * 0.32f);
+    line (g, x.getTopLeft(), x.getBottomRight(), 1.8f);
+    line (g, x.getTopRight(), x.getBottomLeft(), 1.8f);
 }
 
 void drawTape (juce::Graphics& g, const juce::String& words, Point centre, float maxWidth, float degrees)
