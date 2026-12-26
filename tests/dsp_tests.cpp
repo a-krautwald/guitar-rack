@@ -134,6 +134,48 @@ double levelAt (const std::vector<float>& y, double hz, double rate)
     return 2.0 * std::sqrt (re * re + im * im) / total;
 }
 
+void testHissFilter()
+{
+    const auto highs = [] (const std::vector<float>& x, std::size_t from, std::size_t to)
+    {
+        rack::Biquad first, second;
+        first.highPass (2500.0, 44100.0);
+        second.highPass (2500.0, 44100.0);
+        double sum = 0.0;
+        for (std::size_t i = from - 4410; i < to; ++i) // the filters settle first
+        {
+            const auto high = second.process (first.process (x[i]));
+            if (i >= from)
+                sum += high * high;
+        }
+        return std::sqrt (sum / static_cast<double> (to - from));
+    };
+
+    // Two seconds of rest, then a low note without highs, then a bright pick. Hiss and buzz throughout.
+    rack::HissFilter filter;
+    filter.prepare (44100.0);
+    std::mt19937 random (1);
+    std::normal_distribution<float> hiss (0.0f, 6.0e-5f);
+    std::vector<float> x, y;
+    for (int i = 0; i < 6 * 44100; ++i)
+    {
+        const auto t = i / 44100.0;
+        auto s = hiss (random) + 3.0e-5f * static_cast<float> (std::sin (2.0 * rack::pi * 3050.0 * t));
+        if (t >= 2.0)
+            s += 0.02f * static_cast<float> (std::sin (2.0 * rack::pi * 82.41 * t));
+        if (t >= 5.0)
+            s += 0.01f * static_cast<float> (std::sin (2.0 * rack::pi * 3000.0 * t) * std::exp (5.0 - t));
+        x.push_back (s);
+        y.push_back (filter.process (s, t < 2.0));
+    }
+    const auto left = highs (y, 132300, 220000) / highs (x, 132300, 220000);
+    check (left < 0.1, "buzz goes while a note rings out", left);
+    const auto low = levelAt ({ y.begin() + 132300, y.begin() + 220500 }, 82.41, 44100.0);
+    check (std::abs (low - 0.02) < 0.001, "the note itself stays", low);
+    const auto pick = highs (y, 220500, 222700) / highs (x, 220500, 222700);
+    check (pick > 0.85, "a new pick is bright at once", pick);
+}
+
 void testOversampler()
 {
     for (double hz : { 100.0, 5000.0, 15000.0 })
@@ -162,7 +204,7 @@ void testOctave()
     for (double rate : { 44100.0, 96000.0 })
     {
         double lowest = 10.0, highest = 0.0;
-        for (double hz = 82.41; hz < 1000.0; hz *= 1.12)
+        for (double hz = 82.41; hz < 450.0; hz *= 1.06) // higher notes fade out on purpose
         {
             rack::Octave octave;
             octave.prepare (rate);
@@ -349,6 +391,7 @@ int main()
 {
     testTuner();
     testGate();
+    testHissFilter();
     testOversampler();
     testOctave();
     testPedals();

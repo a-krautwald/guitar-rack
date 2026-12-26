@@ -28,15 +28,17 @@ public:
         }
 
         bands.clear();
-        for (double hz = 55.0; hz < 3000.0;)
+        for (double hz = 55.0; hz < 2000.0;)
         {
-            const auto width = 8.0 + 0.04 * hz; // wider higher up, as hearing is
+            const auto width = 11.0 + 0.055 * hz; // wider higher up, as hearing is
             Band b;
             const auto radius = std::exp (-2.0 * pi * width / slowRate);
             b.pole = std::polar (static_cast<float> (radius), static_cast<float> (2.0 * pi * hz / slowRate));
             b.input = static_cast<float> (1.0 - radius);
+            // Partials crowd together higher up, where halving them turns metallic. The sub doesn't need them.
+            b.output = static_cast<float> (1.0 / (1.0 + std::pow (hz / 900.0, 4.0)));
             bands.push_back (b);
-            hz += 0.9 * width;
+            hz += 0.75 * width;
         }
         reset();
     }
@@ -53,7 +55,7 @@ public:
     void set (float dryAmount, float downAmount)
     {
         dry = dryAmount;
-        down = downAmount * 0.91f; // evens out the overlap between bands
+        down = downAmount * 1.21f; // evens out the overlap between bands
     }
 
     float process (float x)
@@ -78,13 +80,13 @@ private:
 
     struct Band
     {
-        Complex pole { 0.0f, 0.0f }, first, second, last;
-        float input = 0.0f;
+        Complex pole { 0.0f, 0.0f }, first, second, third, last;
+        float input = 0.0f, output = 1.0f;
         float sign = 1.0f;          // which of the two square roots keeps the wave continuous
 
         void clear()
         {
-            first = second = last = {};
+            first = second = third = last = {};
             sign = 1.0f;
         }
     };
@@ -102,7 +104,8 @@ private:
         {
             b.first = times (b.first, b.pole) + b.input * x;
             b.second = times (b.second, b.pole) + b.input * b.first;
-            const auto z = b.second;
+            b.third = times (b.third, b.pole) + b.input * b.second;
+            const auto z = b.third;
             const auto size = std::sqrt (z.real() * z.real() + z.imag() * z.imag());
             if (size < 1.0e-7f)
             {
@@ -115,7 +118,7 @@ private:
                 b.sign = -b.sign;
             b.last = z;
 
-            lower += size * b.sign * std::sqrt (std::max (0.0f, 0.5f * (1.0f + z.real() / size)));
+            lower += b.output * size * b.sign * std::sqrt (std::max (0.0f, 0.5f * (1.0f + z.real() / size)));
         }
         return down * lower;
     }

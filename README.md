@@ -7,7 +7,7 @@ Version 0.4.0 has, in the order the signal passes through them:
 | Pedal | What it does |
 | --- | --- |
 | Tuner | Always on. Step on it to silence the output |
-| Noise gate | Silences hum between notes |
+| Noise gate | Silences hum between notes, and filters out hiss and buzz as a note rings out |
 | Sustain | Compressor that makes notes ring for longer |
 | Octave | Adds the notes an octave down. Works on chords |
 | Overdrive | Soft clipping that keeps the lows tight, in the style of a Tube Screamer |

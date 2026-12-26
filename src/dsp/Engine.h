@@ -2,6 +2,7 @@
 
 #include "Drive.h"
 #include "Freeze.h"
+#include "HissFilter.h"
 #include "NoiseGate.h"
 #include "Octave.h"
 #include "Parameter.h"
@@ -91,6 +92,7 @@ public:
     void prepare (double sampleRate)
     {
         gate.prepare (sampleRate);
+        hiss.prepare (sampleRate);
         sustain.prepare (sampleRate);
         octave.prepare (sampleRate);
         cabinet.prepare (sampleRate);
@@ -278,9 +280,9 @@ private:
                              &modulationFade, &delayFade, &reverbFade })
                 f->advance (fadeStep);
 
-            x *= trim;
-            const auto gated = gate.process (x);
-            x = gateFade.blend (x, gated);
+            // Before the trim, so that turning it doesn't change how loud the noise seems.
+            const auto gated = gate.process (trim * hiss.process (x, ! gate.isOpen()));
+            x = gateFade.blend (trim * x, gated);
 
             if (sustainFade.isActive())
                 x = sustainFade.blend (x, sustain.process (x));
@@ -359,6 +361,7 @@ private:
     }
 
     NoiseGate gate;
+    HissFilter hiss;
     Sustain sustain;
     Octave octave;
     Oversampler oversampler;
