@@ -115,6 +115,7 @@ private:
     bool openSoundcardDriver (const juce::String& name);
     void switchToSoundcardDriver();
     void restartSoundcard();
+    void useSmallerBuffer();
     void chooseOutput();
     void updateNotice();
     void showAudioSettings();
@@ -135,7 +136,7 @@ private:
 
     rack::InputWatchdog watchdog;
     juce::String driverAvailable, driverError; // an ASIO driver that could be used instead of Windows audio
-    enum class Notice { none, noSoundcard, slowDriver, muted } shownNotice = Notice::none;
+    enum class Notice { none, noSoundcard, slowDriver, bigBuffer, muted } shownNotice = Notice::none;
 
     juce::Label title;
     juce::TextButton audioSettings { "Audio settings" };

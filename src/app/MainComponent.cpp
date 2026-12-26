@@ -318,6 +318,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
         {
             case Notice::noSoundcard: openSoundcard(); break;
             case Notice::slowDriver:  switchToSoundcardDriver(); break;
+            case Notice::bigBuffer:   useSmallerBuffer(); break;
             case Notice::muted:       mute.setToggleState (false, juce::sendNotification); break;
             case Notice::none:        break;
         }
@@ -597,6 +598,22 @@ void MainComponent::switchToSoundcardDriver()
     updateDeviceInfo();
 }
 
+void MainComponent::useSmallerBuffer()
+{
+    settings.setValue ("smallerBufferTried", true); // offered once, as some computers crackle with small buffers
+    auto setup = devices->getAudioDeviceSetup();
+    setup.bufferSize = 128;
+    devices->setAudioDeviceSetup (setup, true);
+
+    // Some drivers only change their buffer in their own control panel.
+    if (auto* device = devices->getCurrentAudioDevice())
+        if (device->getCurrentBufferSizeSamples() > 256 && device->hasControlPanel() && device->showControlPanel())
+            restartSoundcard();
+
+    watchdog.restarted();
+    updateDeviceInfo();
+}
+
 void MainComponent::restartSoundcard()
 {
     devices->closeAudioDevice();
@@ -726,6 +743,12 @@ void MainComponent::updateNotice()
                                             : "The soundcard's own driver didn't start: " + driverError;
             action = driverError.isEmpty() ? "Use faster driver" : "Try again";
         }
+    }
+    else if (device->getCurrentBufferSizeSamples() > 256 && ! settings.getBoolValue ("smallerBufferTried"))
+    {
+        shownNotice = Notice::bigBuffer;
+        message = "A smaller buffer than " + juce::String (device->getCurrentBufferSizeSamples()) + " samples would cut the delay";
+        action = "Use 128";
     }
     else
     {

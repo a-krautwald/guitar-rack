@@ -229,6 +229,27 @@ void testSwitchingFromWindowsAudio()
     check (window.inputChoice.getText() == "Input 2", "on the Hi-Z input");
 }
 
+void testUpgradeFromMutedDriver()
+{
+    // Version 0.1.0 could end up on the right driver, but muted and with the driver's own large buffer.
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    settings.setValue ("muted", true);
+    settings.setValue ("input", 1);
+    settings.setValue ("soundcard", "<DEVICESETUP deviceType=\"ASIO\" audioOutputDeviceName=\"Yamaha Steinberg USB ASIO\""
+                                    " audioInputDeviceName=\"Yamaha Steinberg USB ASIO\" audioDeviceBufferSize=\"512\"/>");
+    MainComponent window (settings, std::make_unique<FakeManager> (Machine {}));
+    window.refresh();
+    check (window.noticeAction.getButtonText() == "Unmute", "a saved mute is pointed out on the ASIO driver too");
+    window.noticeAction.onClick();
+    window.refresh();
+    check (window.noticeAction.getButtonText() == "Use 128", "a 512 sample buffer is pointed out");
+    window.noticeAction.onClick();
+    window.refresh();
+    check (openDevice != nullptr && openDevice->buffer == 128, "and changed to 128");
+    check (window.notice.getText().isEmpty(), "with nothing left to warn about");
+}
+
 void testRecovery()
 {
     Session s;
@@ -258,6 +279,7 @@ int main (int argc, char* argv[])
     testNoDriver();
     testFailingDriver();
     testSwitchingFromWindowsAudio();
+    testUpgradeFromMutedDriver();
     testRecovery();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;
