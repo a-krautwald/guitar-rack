@@ -8,6 +8,7 @@
 #include "Parameter.h"
 #include "SampleFifo.h"
 #include "Space.h"
+#include "SuperFreeze.h"
 #include "Sustain.h"
 
 #include <cstdint>
@@ -19,11 +20,11 @@ namespace rack
 class Engine
 {
 public:
-    enum class Unit { gate, sustain, octave, overdrive, fuzz, amp, modulation, freeze, delay, reverb };
-    static constexpr std::size_t numUnits = 10;
+    enum class Unit { gate, sustain, octave, overdrive, fuzz, amp, modulation, freeze, delay, reverb, superFreeze };
+    static constexpr std::size_t numUnits = 11;
     using Order = std::array<Unit, numUnits>;
     static constexpr Order usualOrder { Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::fuzz, Unit::amp,
-                                        Unit::modulation, Unit::freeze, Unit::delay, Unit::reverb };
+                                        Unit::modulation, Unit::superFreeze, Unit::freeze, Unit::delay, Unit::reverb };
 
     Parameter inputTrimDb     { "inputTrim", "Trim", " dB", -12.0f, 24.0f, 0.0f };
 
@@ -74,6 +75,10 @@ public:
     Parameter freezeLevelDb   { "freezeLevel", "Level", " dB", -24.0f, 6.0f, -6.0f };
     Parameter freezeFade      { "freezeFade", "Fade", " s", 0.0f, 10.0f, 1.0f };
 
+    Parameter superHold       { "superFreezeHold", "Hold", " s", 0.5f, 60.0f, 8.0f };
+    Parameter superFade       { "superFreezeFade", "Fade", " s", 0.1f, 30.0f, 4.0f };
+    Parameter superLevelDb    { "superFreezeLevel", "Level", " dB", -24.0f, 6.0f, -6.0f };
+
     Switch    reverbOn        { "reverbOn", false };
     Parameter reverbSeconds   { "reverbDecay", "Decay", " s", 1.0f, 30.0f, 8.0f };
     Parameter reverbTone      { "reverbTone", "Tone", "", 0.0f, 10.0f, 4.0f };
@@ -89,7 +94,7 @@ public:
         &overdriveDrive, &overdriveTone, &overdriveLevelDb, &fuzzAmount, &fuzzTone, &fuzzLevelDb,
         &ampGain, &ampBass, &ampMid, &ampTreble, &ampPresence, &ampLevelDb,
         &modulationType, &modulationSpeed, &modulationDepth, &delayMs, &delayRepeats, &delayTone, &delayMix,
-        &freezeLevelDb, &freezeFade, &reverbSeconds, &reverbTone, &reverbMix, &outputDb };
+        &freezeLevelDb, &freezeFade, &superHold, &superFade, &superLevelDb, &reverbSeconds, &reverbTone, &reverbMix, &outputDb };
     const std::vector<Switch*> switches {
         &gateOn, &sustainOn, &octaveOn, &overdriveOn, &fuzzOn, &ampOn, &cabinetOn,
         &modulationOn, &delayOn, &reverbOn, &muted };
@@ -99,22 +104,22 @@ public:
     /** Layers the sound of the moment on top of what the freeze pedal holds. */
     void addToFreeze() { addRequested = true; }
     std::atomic<int> freezeLayers { 0 };
+
+    /** Holds the sound of the moment as a new layer, which fades out by itself. */
+    void triggerSuperFreeze() { superTriggered = true; }
+    void clearSuperFreeze()   { superCleared = true; }
+    std::atomic<int> superLayers { 0 };
     SampleFifo<32768> tunerFeed;
 
     /** The sound dips for a moment while the order changes. Every unit must be in it once, or it's ignored. */
     bool setOrder (const Order& newOrder)
     {
-        std::uint64_t packed = 0;
         unsigned seen = 0;
-        for (std::size_t i = 0; i < numUnits; ++i)
-        {
-            const auto unit = static_cast<unsigned> (newOrder[i]);
-            seen |= unit < numUnits ? 1u << unit : 0u;
-            packed |= static_cast<std::uint64_t> (unit & 15u) << (4 * i);
-        }
+        for (auto unit : newOrder)
+            seen |= static_cast<std::size_t> (unit) < numUnits ? 1u << static_cast<unsigned> (unit) : 0u;
         if (seen != (1u << numUnits) - 1)
             return false;
-        wantedOrder = packed;
+        wantedOrder = pack (newOrder);
         return true;
     }
 
@@ -141,6 +146,7 @@ public:
         modulation.prepare (sampleRate);
         delay.prepare (sampleRate);
         freeze.prepare (sampleRate);
+        superFreeze.prepare (sampleRate);
         reverb.prepare (sampleRate);
         rate = static_cast<float> (sampleRate);
         delayTail.prepare (sampleRate);
@@ -184,6 +190,15 @@ public:
     }
 
 private:
+    /** Four bits a unit, the first one lowest, so that a whole order changes at once. */
+    static constexpr std::uint64_t pack (const Order& o)
+    {
+        std::uint64_t packed = 0;
+        for (std::size_t i = 0; i < numUnits; ++i)
+            packed |= static_cast<std::uint64_t> (o[i]) << (4 * i);
+        return packed;
+    }
+
     /** Fades an effect in and out, so its footswitch doesn't click. */
     struct Fade
     {
@@ -303,7 +318,7 @@ private:
         const auto m1 = next (modulationSpeed), m2 = next (modulationDepth);
         const auto e1 = next (delayMs), e2 = next (delayRepeats), e3 = next (delayTone), e4 = next (delayMix);
         const auto r1 = next (reverbSeconds), r2 = next (reverbTone), r3 = next (reverbMix);
-        const auto z1 = next (freezeLevelDb);
+        const auto z1 = next (freezeLevelDb), z2 = next (superLevelDb);
 
         if (sustainFade.isActive())   sustain.set (s1, s2);
         if (octaveFade.isActive())    octave.set (0.1f * o1, 0.1f * o2);
@@ -341,6 +356,14 @@ private:
         if (addRequested.exchange (false) && hold && frozen)
             freeze.add();
         frozen = hold;
+
+        superGain = toGain (z2);
+        superFreeze.set (superHold.load(), superFade.load());
+        if (superCleared.exchange (false))
+            superFreeze.release();
+        if (superTriggered.exchange (false))
+            superFreeze.trigger();
+        superLayers = superFreeze.layers();
         freezeLayers = hold ? freeze.layers() : 0;
         freezeStep = 1.0f / (std::max (0.05f, freezeFade.load()) * rate);
     }
@@ -486,6 +509,16 @@ private:
                 }
                 break;
 
+            case Unit::superFreeze:
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    auto& s = block[static_cast<std::size_t> (i)];
+                    superFreeze.listen (middle (s));
+                    if (superFreeze.isActive())
+                        s = add (s, superFreeze.process(), superGain);
+                }
+                break;
+
             case Unit::delay:
                 ringOn (numSamples, delay, delayFade, delayTail, delayWet);
                 break;
@@ -544,6 +577,7 @@ private:
     Modulation modulation;
     Delay delay;
     Freeze freeze;
+    SuperFreeze superFreeze;
     Reverb reverb;
 
     Fade gateFade, sustainFade, octaveFade, overdriveFade, fuzzFade, ampFade, cabinetFade, modulationFade, delayFade, reverbFade;
@@ -554,14 +588,14 @@ private:
     Order chain = usualOrder;
     std::array<DirtGroup, 3> groups;
     std::size_t numGroups = 0;
-    std::atomic<std::uint64_t> wantedOrder { 0x9876543210 }; // four bits a unit, the first one lowest
+    std::atomic<std::uint64_t> wantedOrder { pack (usualOrder) };
     std::uint64_t arranged = 0;
     bool rearranging = false;
     float arrangeGain = 1.0f;
-    std::array<Glide, 26> glides;
-    std::atomic<bool> addRequested { false };
+    std::array<Glide, 27> glides;
+    std::atomic<bool> addRequested { false }, superTriggered { false }, superCleared { false };
     bool frozen = false;
-    float rate = 44100.0f, freezeLevel = 0.0f, freezeGain = 1.0f, freezeStep = 0.0f, delayWet = 0.0f, reverbWet = 0.0f;
+    float rate = 44100.0f, freezeLevel = 0.0f, freezeGain = 1.0f, superGain = 1.0f, freezeStep = 0.0f, delayWet = 0.0f, reverbWet = 0.0f;
     float smoothing = 0.0f, fadeStep = 0.0f, trim = 0.0f, output = 0.0f;
     std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f };
 };

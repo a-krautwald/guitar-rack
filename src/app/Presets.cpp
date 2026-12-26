@@ -3,7 +3,7 @@
 namespace
 {
 constexpr std::array<const char*, rack::Engine::numUnits> unitNames { "gate", "sustain", "octave", "overdrive", "fuzz", "amp",
-                                                                       "modulation", "freeze", "delay", "reverb" };
+                                                                       "modulation", "freeze", "delay", "reverb", "superFreeze" };
 constexpr auto orderId = "order";
 } // namespace
 
@@ -17,7 +17,15 @@ juce::String Presets::describe (const rack::Engine::Order& order)
 
 std::optional<rack::Engine::Order> Presets::readOrder (const juce::String& text)
 {
-    const auto names = juce::StringArray::fromTokens (text, " ", {});
+    auto names = juce::StringArray::fromTokens (text, " ", {});
+    if (names.isEmpty())
+        return {};
+
+    // Pedals that didn't exist yet when this was saved go after the one they usually follow.
+    const auto nameOf = [] (rack::Engine::Unit u) { return juce::String (unitNames[static_cast<size_t> (u)]); };
+    for (size_t i = 0; i < rack::Engine::numUnits; ++i)
+        if (const auto missing = nameOf (rack::Engine::usualOrder[i]); ! names.contains (missing))
+            names.insert (i == 0 ? 0 : names.indexOf (nameOf (rack::Engine::usualOrder[i - 1])) + 1, missing);
     if (names.size() != static_cast<int> (unitNames.size()))
         return {};
 
@@ -79,6 +87,7 @@ Presets::Presets (rack::Engine& e, juce::PropertiesFile& s) : engine (e), settin
             Sound sound;
             for (const auto* value : child->getChildIterator())
                 sound.set (value->getStringAttribute ("id"), value->getStringAttribute ("value"));
+            complete (sound);
             saved.emplace_back (child->getStringAttribute ("name"), std::move (sound));
         }
 
@@ -88,6 +97,18 @@ Presets::Presets (rack::Engine& e, juce::PropertiesFile& s) : engine (e), settin
         currentName = last;
         loaded = *find (last);
     }
+}
+
+/** Fills in what didn't exist yet when the sound was saved. */
+void Presets::complete (Sound& sound) const
+{
+    for (const auto* p : engine.parameters)
+        if (belongs (p->id) && ! sound.contains (p->id))
+            sound.set (p->id, p->defaultValue);
+    for (const auto* p : engine.switches)
+        if (belongs (p->id) && ! sound.contains (p->id))
+            sound.set (p->id, p->defaultValue);
+    sound.set (orderId, describe (readOrder (sound[orderId].toString()).value_or (rack::Engine::usualOrder)));
 }
 
 bool Presets::belongs (const char* id) const
@@ -136,7 +157,6 @@ Presets::Sound Presets::capture() const
 
 void Presets::apply (const Sound& sound)
 {
-    // A pedal that a saved preset doesn't know, because it's older, goes back to its default.
     for (auto* p : engine.parameters)
         if (belongs (p->id))
             *p = juce::jlimit (p->min, p->max, static_cast<float> (static_cast<double> (sound.getWithDefault (p->id, p->defaultValue))));

@@ -44,15 +44,17 @@ private:
     rack::Switch& parameter;
 };
 
-/** A footswitch that does something each time it's pressed, with its name where the light would be. */
+/** A footswitch that does something each time it's pressed, with its name where the light would be. The name lights up. */
 class StompButton final : public juce::Button
 {
 public:
     StompButton (const juce::String& name, const juce::String& tooltip, juce::Colour ink);
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+    void setLit (bool);
 
 private:
     juce::Colour ink;
+    bool lit = false;
 };
 
 class LevelMeter final : public juce::Component
@@ -87,27 +89,27 @@ class Pedal final : public juce::Component
 {
 public:
     Pedal (rack::Engine::Unit, const juce::String& name, const juce::String& key, juce::Colour body, juce::Colour ink,
-           rack::Switch&, std::initializer_list<rack::Parameter*>);
+           rack::Switch* onOff, std::initializer_list<rack::Parameter*>);
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void paint (juce::Graphics&) override;
     void resized() override;
     void setCaption (const juce::String&);
-    /** Gives the pedal a second footswitch. */
+    /** Gives the pedal another footswitch, to the right of those it has. */
     StompButton& addStomp (const juce::String& name, const juce::String& tooltip);
     float widthNeeded() const;
     void sync();
 
     const rack::Engine::Unit unit;
     std::vector<std::unique_ptr<Knob>> knobs;
-    Footswitch footswitch;
+    std::unique_ptr<Footswitch> footswitch; // not every pedal has an on and off
 
     std::function<void (juce::Point<int> topLeft)> onDrag; // where it would like to be, in the parent
     std::function<void()> onDrop;
 
 private:
-    std::unique_ptr<StompButton> stomp;
+    std::vector<std::unique_ptr<StompButton>> stomps;
     juce::Point<int> grabbedAt;
     bool dragging = false;
     juce::Colour body, ink;
@@ -215,6 +217,7 @@ private:
     void drop();
     bool nudge (juce::KeyPress);
     void addToFreeze();
+    StompButton* superTrigger = nullptr;
     void loadSettings();
     void saveSettings();
 
@@ -255,10 +258,10 @@ private:
     LevelMeter inputMeter, outputMeter;
     Knob inputTrim, outputLevel;
     TunerPedal tunerPedal;
-    Pedal gatePedal, sustainPedal, octavePedal, overdrivePedal, fuzzPedal, modulationPedal, freezePedal, delayPedal, reverbPedal;
+    Pedal gatePedal, sustainPedal, octavePedal, overdrivePedal, fuzzPedal, modulationPedal, superFreezePedal, freezePedal, delayPedal, reverbPedal;
     AmpPanel ampPanel;
-    const std::array<Pedal*, 9> pedals { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal,
-                                         &modulationPedal, &freezePedal, &delayPedal, &reverbPedal };
+    const std::array<Pedal*, 10> pedals { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal,
+                                         &modulationPedal, &superFreezePedal, &freezePedal, &delayPedal, &reverbPedal };
     std::array<std::vector<Pedal*>, 2> rows; // before the amp, and after it
     Pedal* dragged = nullptr;
     juce::Rectangle<int> slot; // where the dragged pedal will land

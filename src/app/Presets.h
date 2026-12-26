@@ -44,6 +44,7 @@ private:
     static bool same (const Sound&, const Sound&);
     void store();
     bool belongs (const char* id) const;
+    void complete (Sound&) const;
 
     rack::Engine& engine;
     juce::PropertiesFile& settings;

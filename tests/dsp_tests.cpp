@@ -424,6 +424,68 @@ void testEngine()
     check (loudest <= 1.0f, "output never exceeds full scale", loudest);
 }
 
+void testSuperFreeze()
+{
+    const std::vector<float> silence (44100);
+    const auto low = sine (220.0, 44100.0, 1.0, 0.2), high = sine (330.0, 44100.0, 1.0, 0.2);
+    std::vector<float> right;
+    // The share of the sound at a frequency, over short stretches since the phases are random.
+    const auto partial = [] (const std::vector<float>& y, double hz)
+    {
+        auto sum = 0.0;
+        for (auto i = y.begin(); y.end() - i >= 4410; i += 4410)
+            sum += std::pow (levelAt ({ i, i + 4410 }, hz, 44100.0), 2.0) / 10.0;
+        return std::sqrt (sum);
+    };
+
+    auto engine = cleanEngine();
+    engine->superLevelDb = 0.0f;
+    engine->superHold = 4.0f;
+    engine->superFade = 2.0f;
+    through (*engine, low, right);
+    check (rms (through (*engine, silence, right)) < 1.0e-5f, "nothing is held before the trigger");
+    through (*engine, low, right);
+    engine->triggerSuperFreeze();          // the first layer lasts from 0 to 6 seconds
+    through (*engine, silence, right);
+    through (*engine, high, right);
+    engine->triggerSuperFreeze();          // the second from 2 to 8
+    std::vector<double> lows, highs;
+    for (int second = 2; second < 10; ++second)
+    {
+        const auto y = through (*engine, silence, right);
+        lows.push_back (partial (y, 220.0));
+        highs.push_back (partial (y, 330.0));
+        if (second == 3)
+            check (engine->superLayers.load() == 2, "each press adds a layer", engine->superLayers.load());
+    }
+    check (lows[1] > 0.08 && highs[1] > 0.08, "both are heard together", lows[1]);
+    check (lows[4] < 0.1 * lows[1] && highs[4] > 0.4 * highs[1], "the first fades out before the second", lows[4]);
+    check (highs[7] < 1.0e-4 && lows[7] < 1.0e-4, "and then the second", highs[7]);
+    check (engine->superLayers.load() == 0, "with nothing left");
+
+    // More presses than there are layers, then clear.
+    engine->superHold = 60.0f;
+    auto weakest = 1.0f, strongest = 0.0f;
+    for (int press = 0; press < 12; ++press)
+    {
+        through (*engine, press % 2 == 0 ? low : high, right);
+        engine->triggerSuperFreeze();
+        const auto level = rms (through (*engine, silence, right));
+        weakest = std::min (weakest, level);
+        strongest = std::max (strongest, level);
+    }
+    check (engine->superLayers.load() == rack::SuperFreeze::mostLayers, "the oldest layer makes way", engine->superLayers.load());
+    check (weakest > 0.08f && strongest < 0.4f, "many layers don't get out of hand", strongest);
+    engine->clearSuperFreeze();
+    through (*engine, silence, right);
+    through (*engine, silence, right);
+    check (rms (through (*engine, silence, right)) < 1.0e-6f && engine->superLayers.load() == 0, "clear lets go of everything");
+    through (*engine, low, right);
+    engine->triggerSuperFreeze();
+    through (*engine, silence, right);
+    check (rms (through (*engine, silence, right)) > 0.08f, "and it can start again");
+}
+
 void testOrder()
 {
     using Unit = rack::Engine::Unit;
@@ -466,7 +528,7 @@ void testOrder()
         e->modulationDepth = 6.0f;
         if (fuzzLast)
             e->setOrder ({ Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::modulation, Unit::fuzz, Unit::amp,
-                           Unit::freeze, Unit::delay, Unit::reverb });
+                           Unit::superFreeze, Unit::freeze, Unit::delay, Unit::reverb });
         e->prepare (44100.0);
         const auto x = sine (110.0, 44100.0, 3.0, 0.2);
         std::vector<float> y (x.size());
@@ -513,6 +575,7 @@ int main()
     testPedals();
     testSpace();
     testEngine();
+    testSuperFreeze();
     testOrder();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;

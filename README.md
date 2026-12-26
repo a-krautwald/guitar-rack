@@ -2,7 +2,7 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
-Version 0.6.0 has these, in the order the signal passes through them until you move them:
+Version 0.7.0 has these, in the order the signal passes through them until you move them:
 
 | Pedal | What it does |
 | --- | --- |
@@ -14,6 +14,7 @@ Version 0.6.0 has these, in the order the signal passes through them until you m
 | Fuzz | Two clipping stages for a thick wall of sound, in the style of a Big Muff |
 | Amp and cabinet | Basic valve-style amp with tone controls, and a 4x12 speaker |
 | Modulation | Chorus, phaser or tremolo |
+| Super freeze | Every press holds what you're playing as a new layer, up to eight. Each stays for the **Hold** time, then fades out over the **Fade** time |
 | Freeze | Holds the sound of the moment as an endless drone to play over. **Add** layers what you're playing on top |
 | Delay | Tape-style echo, up to endless repeats |
 | Reverb | A large hall, with tails of up to 30 seconds |
@@ -50,6 +51,7 @@ If something goes wrong with the soundcard, the details are in `%APPDATA%\Guitar
 | 8 | Modulation |
 | F or Space | Freeze |
 | A | Add a layer to the freeze |
+| S, C | Super freeze: hold a new layer, let go of them all |
 | D, V | Delay, reverb |
 | M | Mute |
 | R | Start or stop recording |

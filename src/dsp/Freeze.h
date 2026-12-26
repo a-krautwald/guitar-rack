@@ -19,6 +19,9 @@ namespace rack
 class Freeze
 {
 public:
+    Freeze() = default;
+    virtual ~Freeze() = default;
+
     void prepare (double rate)
     {
         size = 2;
@@ -68,6 +71,7 @@ public:
         loudestLayer = 0.0f;
         waiting = grainReady = false;
         capturing = true;
+        starting();
         begin (Task::load);
     }
 
@@ -103,7 +107,7 @@ public:
             grainReady = false;
             untilGrain = size / 4;
             capturing = std::exchange (waiting, false);
-            begin (capturing ? Task::load : Task::spectrum);
+            begin (capturing ? Task::load : nextTask());
         }
 
         const auto out = output[position];
@@ -111,6 +115,37 @@ public:
         position = (position + 1) & (size - 1);
         return out;
     }
+
+protected:
+    enum class Task { nothing, load, combine, spectrum, shuffle, butterflies, measure };
+
+    std::size_t numBins() const { return size / 2 + 1; }
+    bool isIdle() const { return task == Task::nothing && ! grainReady; }
+
+    // What sets the super freeze apart.
+    virtual void starting() {}
+    virtual Task nextTask() { return Task::spectrum; }
+    virtual float combined (std::size_t bin) const { return magnitudes[bin]; }
+
+    /** Takes the layer that was just measured, unless it's silent. */
+    virtual void keepLayer (float scale, float energy)
+    {
+        loudestLayer = std::max (loudestLayer, energy);
+        float sum = 0.0f;
+        for (std::size_t i = 0; i < magnitudes.size(); ++i)
+        {
+            magnitudes[i] = std::sqrt (magnitudes[i] * magnitudes[i] + scale * scale * layer[i] * layer[i]);
+            sum += magnitudes[i] * magnitudes[i];
+        }
+
+        // However many there are, they never get more than 6 dB louder than the loudest one alone.
+        if (sum > 4.0f * loudestLayer)
+            for (auto& m : magnitudes)
+                m *= std::sqrt (4.0f * loudestLayer / sum);
+        ++numLayers;
+    }
+
+    std::vector<float> layer; // the spectrum of the latest one
 
 private:
     void takeSnapshot()
@@ -120,8 +155,6 @@ private:
                    snapshot.begin() + static_cast<std::ptrdiff_t> (size - written));
         power = 0.0f;
     }
-
-    enum class Task { nothing, load, spectrum, shuffle, butterflies, measure };
 
     void begin (Task t)
     {
@@ -136,7 +169,7 @@ private:
         std::size_t done = 0;
         while (done < budget && task != Task::nothing)
         {
-            const auto total = task == Task::load || task == Task::shuffle ? size : task == Task::measure ? size / 2 + 1 : size / 2;
+            const auto total = task == Task::load || task == Task::shuffle ? size : task == Task::measure || task == Task::combine ? size / 2 + 1 : size / 2;
             const auto end = std::min (total, index + budget - done);
             done += end - index + 1;
             for (; index < end; ++index)
@@ -153,6 +186,10 @@ private:
             case Task::load:
                 power += snapshot[i] * snapshot[i];
                 work[i] = snapshot[i] * window[i];
+                break;
+
+            case Task::combine:
+                magnitudes[i] = combined (i);
                 break;
 
             case Task::spectrum:
@@ -199,6 +236,10 @@ private:
     {
         switch (task)
         {
+            case Task::combine:
+                begin (Task::spectrum);
+                break;
+
             case Task::load:
             case Task::spectrum:
                 begin (Task::shuffle);
@@ -232,23 +273,10 @@ private:
                     total += m * m;
                 const auto wanted = std::sqrt (power / static_cast<float> (size)), made = std::sqrt (2.0f * total * 1.5f);
                 const auto scale = made > 0.0f ? wanted / made : 0.0f;
-                loudestLayer = std::max (loudestLayer, total * scale * scale);
-
-                float sum = 0.0f;
-                for (std::size_t i = 0; i < magnitudes.size(); ++i)
-                {
-                    magnitudes[i] = std::sqrt (magnitudes[i] * magnitudes[i] + scale * scale * layer[i] * layer[i]);
-                    sum += magnitudes[i] * magnitudes[i];
-                }
-
-                // However many there are, they never get more than 6 dB louder than the loudest one alone.
-                if (sum > 4.0f * loudestLayer)
-                    for (auto& m : magnitudes)
-                        m *= std::sqrt (4.0f * loudestLayer / sum);
                 if (wanted > 1.0e-4f) // silence isn't a layer
-                    ++numLayers;
+                    keepLayer (scale, total * scale * scale);
                 capturing = false;
-                begin (Task::spectrum);
+                begin (nextTask());
                 break;
             }
 
@@ -271,7 +299,7 @@ private:
     int numLayers = 0;
     float power = 0.0f, loudestLayer = 0.0f;
     std::vector<std::size_t> reversed;
-    std::vector<float> history { 0.0f, 0.0f }, window, magnitudes, layer, snapshot;
+    std::vector<float> history { 0.0f, 0.0f }, window, magnitudes, snapshot;
     std::vector<std::complex<float>> twiddles, work;
     std::vector<Stereo> output;
     std::uint32_t random = 1;

@@ -180,10 +180,16 @@ StompButton::StompButton (const juce::String& name, const juce::String& tooltip,
     setTriggeredOnMouseDown (true); // a foot expects it to happen at once
 }
 
+void StompButton::setLit (bool shouldBeLit)
+{
+    if (std::exchange (lit, shouldBeLit) != shouldBeLit)
+        repaint();
+}
+
 void StompButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
 {
     auto r = getLocalBounds().toFloat();
-    g.setColour (ink);
+    g.setColour (lit ? amber : ink);
     g.setFont (font (14.0f, true));
     g.drawText (getName(), r.removeFromTop (18.0f), juce::Justification::centred);
     drawStomp (g, r, *this, highlighted, down);
@@ -315,12 +321,16 @@ void TunerPedal::resized()
 
 //==============================================================================
 Pedal::Pedal (rack::Engine::Unit u, const juce::String& name, const juce::String& key, juce::Colour bodyColour, juce::Colour inkColour,
-              rack::Switch& onOff, std::initializer_list<rack::Parameter*> parameters)
-    : Component (name), unit (u), footswitch (onOff, name, key), body (bodyColour), ink (inkColour)
+              rack::Switch* onOff, std::initializer_list<rack::Parameter*> parameters)
+    : Component (name), unit (u), body (bodyColour), ink (inkColour)
 {
     for (auto* p : parameters)
         addAndMakeVisible (*knobs.emplace_back (std::make_unique<Knob> (*p, ink)));
-    addAndMakeVisible (footswitch);
+    if (onOff != nullptr)
+    {
+        footswitch = std::make_unique<Footswitch> (*onOff, name, key);
+        addAndMakeVisible (*footswitch);
+    }
     setMouseCursor (juce::MouseCursor::DraggingHandCursor);
     for (auto* c : getChildren())
         c->setMouseCursor (juce::MouseCursor::NormalCursor);
@@ -349,19 +359,20 @@ void Pedal::setCaption (const juce::String& newCaption)
 
 StompButton& Pedal::addStomp (const juce::String& name, const juce::String& tooltip)
 {
-    stomp = std::make_unique<StompButton> (name, tooltip, ink);
-    stomp->setMouseCursor (juce::MouseCursor::NormalCursor);
-    addAndMakeVisible (*stomp);
-    return *stomp;
+    auto& stomp = *stomps.emplace_back (std::make_unique<StompButton> (name, tooltip, ink));
+    stomp.setMouseCursor (juce::MouseCursor::NormalCursor);
+    addAndMakeVisible (stomp);
+    return stomp;
 }
 
-float Pedal::widthNeeded() const { return static_cast<float> (knobs.size()) + (stomp != nullptr ? 2.0f : 1.5f); }
+float Pedal::widthNeeded() const { return static_cast<float> (knobs.size()) + (stomps.empty() ? 1.5f : 2.0f); }
 
 void Pedal::sync()
 {
     for (auto& k : knobs)
         k->sync();
-    footswitch.sync();
+    if (footswitch != nullptr)
+        footswitch->sync();
 }
 
 void Pedal::paint (juce::Graphics& g)
@@ -371,7 +382,7 @@ void Pedal::paint (juce::Graphics& g)
     g.setFont (font (21.0f, true));
     g.drawFittedText (getName().toUpperCase(), 10, getHeight() - 142, getWidth() - 20, 26, juce::Justification::centred, 1, 0.6f);
     g.setFont (font (13.0f));
-    g.drawText (footswitch.getToggleState() ? caption : "Bypassed", 0, getHeight() - 118, getWidth(), 18, juce::Justification::centred);
+    g.drawText (footswitch == nullptr || footswitch->getToggleState() ? caption : "Bypassed", 0, getHeight() - 118, getWidth(), 18, juce::Justification::centred);
 }
 
 void Pedal::resized()
@@ -380,14 +391,21 @@ void Pedal::resized()
     const auto width = juce::jmin (90, (getWidth() - 12) / count);
     for (int i = 0; i < count; ++i)
         knobs[static_cast<size_t> (i)]->setBounds (getWidth() / 2 - count * width / 2 + i * width, 20, width, 100);
-    if (stomp == nullptr)
+    std::vector<juce::Component*> switches;
+    if (footswitch != nullptr)
+        switches.push_back (footswitch.get());
+    for (auto& stomp : stomps)
+        switches.push_back (stomp.get());
+
+    const auto total = static_cast<int> (switches.size());
+    const auto size = juce::jmin (74, (getWidth() - 12) / total);
+    const auto gap = total > 1 ? juce::jmin (24, (getWidth() - 12 - total * size) / (total - 1)) : 0;
+    auto x = (getWidth() - total * size - (total - 1) * gap) / 2;
+    for (auto* c : switches)
     {
-        footswitch.setBounds ((getWidth() - 74) / 2, getHeight() - 98, 74, 90);
-        return;
+        c->setBounds (x, getHeight() - 98, size, 90);
+        x += size + gap;
     }
-    const auto size = juce::jmin (74, (getWidth() - 12) / 2), gap = juce::jmin (24, getWidth() - 12 - 2 * size);
-    footswitch.setBounds ((getWidth() - gap) / 2 - size, getHeight() - 98, size, 90);
-    stomp->setBounds ((getWidth() + gap) / 2, getHeight() - 98, size, 90);
 }
 
 //==============================================================================
@@ -485,18 +503,20 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
       inputTrim (engine.inputTrimDb, text),
       outputLevel (engine.outputDb, text),
       tunerPedal (engine.tunerOn),
-      gatePedal (rack::Engine::Unit::gate, "Noise gate", "1 or G", juce::Colour (0xff4b5157), text, engine.gateOn, { &engine.gateThresholdDb, &engine.gateReleaseMs }),
-      sustainPedal (rack::Engine::Unit::sustain, "Sustain", "2", juce::Colour (0xff2f5a6b), text, engine.sustainOn, { &engine.sustainAmount, &engine.sustainLevelDb }),
-      octavePedal (rack::Engine::Unit::octave, "Octave", "3", juce::Colour (0xff4a3a63), text, engine.octaveOn, { &engine.octaveDown, &engine.octaveDry }),
-      overdrivePedal (rack::Engine::Unit::overdrive, "Overdrive", "4", juce::Colour (0xff4f7042), text, engine.overdriveOn,
+      gatePedal (rack::Engine::Unit::gate, "Noise gate", "1 or G", juce::Colour (0xff4b5157), text, &engine.gateOn, { &engine.gateThresholdDb, &engine.gateReleaseMs }),
+      sustainPedal (rack::Engine::Unit::sustain, "Sustain", "2", juce::Colour (0xff2f5a6b), text, &engine.sustainOn, { &engine.sustainAmount, &engine.sustainLevelDb }),
+      octavePedal (rack::Engine::Unit::octave, "Octave", "3", juce::Colour (0xff4a3a63), text, &engine.octaveOn, { &engine.octaveDown, &engine.octaveDry }),
+      overdrivePedal (rack::Engine::Unit::overdrive, "Overdrive", "4", juce::Colour (0xff4f7042), text, &engine.overdriveOn,
                       { &engine.overdriveDrive, &engine.overdriveTone, &engine.overdriveLevelDb }),
-      fuzzPedal (rack::Engine::Unit::fuzz, "Fuzz", "5", oxide, text, engine.fuzzOn, { &engine.fuzzAmount, &engine.fuzzTone, &engine.fuzzLevelDb }),
-      modulationPedal (rack::Engine::Unit::modulation, "Modulation", "8", juce::Colour (0xff2c6e63), text, engine.modulationOn,
+      fuzzPedal (rack::Engine::Unit::fuzz, "Fuzz", "5", oxide, text, &engine.fuzzOn, { &engine.fuzzAmount, &engine.fuzzTone, &engine.fuzzLevelDb }),
+      modulationPedal (rack::Engine::Unit::modulation, "Modulation", "8", juce::Colour (0xff2c6e63), text, &engine.modulationOn,
                        { &engine.modulationType, &engine.modulationSpeed, &engine.modulationDepth }),
-      freezePedal (rack::Engine::Unit::freeze, "Freeze", "F or Space", juce::Colour (0xffb9cbd3), ink, engine.freezeOn, { &engine.freezeLevelDb, &engine.freezeFade }),
-      delayPedal (rack::Engine::Unit::delay, "Delay", "D", juce::Colour (0xff8a6a2c), text, engine.delayOn,
+      superFreezePedal (rack::Engine::Unit::superFreeze, "Super freeze", {}, juce::Colour (0xff3d7f9e), text, nullptr,
+                        { &engine.superHold, &engine.superFade, &engine.superLevelDb }),
+      freezePedal (rack::Engine::Unit::freeze, "Freeze", "F or Space", juce::Colour (0xffb9cbd3), ink, &engine.freezeOn, { &engine.freezeLevelDb, &engine.freezeFade }),
+      delayPedal (rack::Engine::Unit::delay, "Delay", "D", juce::Colour (0xff8a6a2c), text, &engine.delayOn,
                   { &engine.delayMs, &engine.delayRepeats, &engine.delayTone, &engine.delayMix }),
-      reverbPedal (rack::Engine::Unit::reverb, "Reverb", "V", juce::Colour (0xff27324f), text, engine.reverbOn,
+      reverbPedal (rack::Engine::Unit::reverb, "Reverb", "V", juce::Colour (0xff27324f), text, &engine.reverbOn,
                    { &engine.reverbSeconds, &engine.reverbTone, &engine.reverbMix }),
       ampPanel (engine)
 {
@@ -522,6 +542,11 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     savePresetButton.setTooltip ("Keep this sound as a preset of your own");
     savePresetButton.onClick = [this] { askForPresetName(); };
     freezePedal.addStomp ("Add", "Add what you're playing to the frozen sound (A)").onClick = [this] { addToFreeze(); };
+    superTrigger = &superFreezePedal.addStomp ("Freeze", "Hold what you're playing as a new layer, which fades out by itself (S)");
+    superTrigger->onClick = [this] { engine.triggerSuperFreeze(); };
+    superFreezePedal.addStomp ("Clear", "Let go of every layer (C)").onClick = [this] { engine.clearSuperFreeze(); };
+    superFreezePedal.knobs[0]->slider.setTooltip ("How long each layer stays before it starts to fade");
+    superFreezePedal.knobs[1]->slider.setTooltip ("How long the fade takes");
     gatePedal.knobs[0]->slider.setTooltip ("Turn up until the hum stops when you're not playing");
     addChildComponent (noticeAction);
     addChildComponent (quit);
@@ -901,21 +926,23 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
     switch (juce::CharacterFunctions::toLowerCase (key.getTextCharacter()))
     {
-        case '1': return toggle (gatePedal.footswitch);
-        case '2': return toggle (sustainPedal.footswitch);
-        case '3': return toggle (octavePedal.footswitch);
-        case '4': return toggle (overdrivePedal.footswitch);
-        case '5': return toggle (fuzzPedal.footswitch);
+        case '1': return toggle (*gatePedal.footswitch);
+        case '2': return toggle (*sustainPedal.footswitch);
+        case '3': return toggle (*octavePedal.footswitch);
+        case '4': return toggle (*overdrivePedal.footswitch);
+        case '5': return toggle (*fuzzPedal.footswitch);
         case '6': return toggle (ampPanel.ampSwitch);
         case '7': return toggle (ampPanel.cabinetSwitch);
-        case '8': return toggle (modulationPedal.footswitch);
+        case '8': return toggle (*modulationPedal.footswitch);
         case ' ':
-        case 'f': return toggle (freezePedal.footswitch);
+        case 'f': return toggle (*freezePedal.footswitch);
         case 'a': addToFreeze(); return true;
-        case 'd': return toggle (delayPedal.footswitch);
-        case 'v': return toggle (reverbPedal.footswitch);
+        case 's': engine.triggerSuperFreeze(); return true;
+        case 'c': engine.clearSuperFreeze(); return true;
+        case 'd': return toggle (*delayPedal.footswitch);
+        case 'v': return toggle (*reverbPedal.footswitch);
         case 't': return toggle (tunerPedal.footswitch);
-        case 'g': return toggle (gatePedal.footswitch);
+        case 'g': return toggle (*gatePedal.footswitch);
         case 'm': return toggle (mute);
         case 'r': toggleRecording(); return true;
         default:  return false;
@@ -928,7 +955,7 @@ void MainComponent::addToFreeze()
     if (engine.freezeOn.load())
         engine.addToFreeze();
     else
-        freezePedal.footswitch.setToggleState (true, juce::sendNotification);
+        freezePedal.footswitch->setToggleState (true, juce::sendNotification);
 }
 
 void MainComponent::setFullScreen (bool nowFullScreen)
@@ -998,6 +1025,9 @@ void MainComponent::refresh()
     tunerPedal.show (received && tunerSampleRate > 0.0 ? tuner.analyse() : std::nullopt);
     const auto layers = engine.freezeLayers.load();
     freezePedal.setCaption (layers > 1 ? "Holding " + juce::String (layers) + " layers" : "Holding");
+    const auto superLayers = engine.superLayers.load();
+    superFreezePedal.setCaption (superLayers == 0 ? juce::String ("Ready") : "Holding " + juce::String (superLayers) + (superLayers == 1 ? " layer" : " layers"));
+    superTrigger->setLit (superLayers > 0);
     gatePedal.setCaption (engine.gateOpen ? "Open" : "Closed");
     const auto inputPeak = engine.takeInputPeak();
     inputMeter.update (inputPeak);

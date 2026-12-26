@@ -419,7 +419,13 @@ void testSettingsAreKept()
     add();
     play();
     check (window.engine.freezeLayers.load() == 2, "and layers onto it after that");
+    window.keyPressed (juce::KeyPress ('s', {}, 's'));
+    play();
+    check (window.engine.superLayers.load() == 1, "S triggers the super freeze");
     snapshot (window, "-freeze");
+    window.keyPressed (juce::KeyPress ('c', {}, 'c'));
+    play();
+    check (window.engine.superLayers.load() == 0, "C clears it");
 }
 
 void testRearranging()
@@ -449,7 +455,7 @@ void testRearranging()
         snapshot (window, "-drag");
         reverb.mouseUp (event (grab));
         const rack::Engine::Order expected { Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::reverb, Unit::fuzz,
-                                             Unit::amp, Unit::modulation, Unit::freeze, Unit::delay };
+                                             Unit::amp, Unit::modulation, Unit::superFreeze, Unit::freeze, Unit::delay };
         check (window.engine.order() == expected, "dropping it puts it before the fuzz");
 
         reverb.mouseDown (event (grab));
@@ -457,7 +463,7 @@ void testRearranging()
         check (window.engine.order() == expected, "a click doesn't move it");
 
         // All of them in front of the amp.
-        for (auto unit : { Unit::modulation, Unit::freeze, Unit::delay })
+        for (auto unit : { Unit::modulation, Unit::superFreeze, Unit::freeze, Unit::delay })
         {
             window.pedal (unit).onDrag ({ 1300, 288 });
             window.pedal (unit).onDrop();
@@ -470,6 +476,22 @@ void testRearranging()
     check (window.engine.order().back() == Unit::amp, "the order is remembered");
     check (window.pedal (Unit::reverb).getX() < window.pedal (Unit::fuzz).getX() && window.pedal (Unit::reverb).getY() == window.pedal (Unit::fuzz).getY(),
            "and shown");
+}
+
+void testPresetsFromBeforeSuperFreeze()
+{
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    settings.setValue ("order", "gate fuzz sustain octave overdrive amp modulation freeze delay reverb");
+    settings.setValue ("fuzzTone", 7.0);
+    settings.setValue ("preset", "Mine");
+    settings.setValue ("presets", "<PRESETS><PRESET name=\"Mine\"><VALUE id=\"fuzzTone\" value=\"7\"/>"
+                                  "<VALUE id=\"order\" value=\"gate fuzz sustain octave overdrive amp modulation freeze delay reverb\"/></PRESET></PRESETS>");
+    MainComponent window (settings, nullptr);
+    using Unit = rack::Engine::Unit;
+    const auto order = window.engine.order();
+    check (order[1] == Unit::fuzz && order[6] == Unit::modulation && order[7] == Unit::superFreeze, "a board from an older version gets the new pedal");
+    check (window.presetChoice.getText() == "Mine", "and an older preset doesn't count as edited");
 }
 
 void testPresets()
@@ -587,6 +609,7 @@ int main (int argc, char* argv[])
     testSettingsAreKept();
     testRearranging();
     testPresets();
+    testPresetsFromBeforeSuperFreeze();
     testQuietInput();
     testScaling();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
