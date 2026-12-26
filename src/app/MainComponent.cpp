@@ -346,6 +346,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, bool openAudi
 MainComponent::~MainComponent()
 {
     stopTimer();
+    settingsWindow.deleteAndZero(); // it refers to the device manager
     devices.removeChangeListener (this);
     devices.removeAudioCallback (this);
     saveSettings();
@@ -559,7 +560,7 @@ void MainComponent::showAudioSettings()
     options.componentToCentreAround = this;
     options.useNativeTitleBar = true;
     options.resizable = false;
-    options.launchAsync();
+    settingsWindow = options.launchAsync();
 }
 
 //==============================================================================

@@ -114,6 +114,7 @@ private:
     RackLookAndFeel lookAndFeel;
     juce::TooltipWindow tooltips { this };
     juce::AudioDeviceManager devices;
+    juce::Component::SafePointer<juce::DialogWindow> settingsWindow;
 
     rack::Tuner tuner;
     std::atomic<double> deviceSampleRate { 0.0 };
