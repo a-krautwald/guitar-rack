@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Recorder.h"
 #include "dsp/Engine.h"
 #include "dsp/InputWatchdog.h"
 #include "dsp/Tuner.h"
@@ -78,6 +79,19 @@ private:
     bool open = false;
 };
 
+/** Scales the fixed layout to whatever size the window is, keeping its shape. */
+class ScaledView final : public juce::Component
+{
+public:
+    explicit ScaledView (std::unique_ptr<juce::Component>);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    std::unique_ptr<juce::Component> content;
+    juce::Point<int> designSize;
+};
+
 class MainComponent final : public juce::Component,
                             private juce::AudioIODeviceCallback,
                             private juce::ChangeListener,
@@ -85,14 +99,25 @@ class MainComponent final : public juce::Component,
 {
 public:
     /** Pass no device manager to drive the engine by hand, without a soundcard. */
-    MainComponent (juce::PropertiesFile&, std::unique_ptr<juce::AudioDeviceManager>);
+    MainComponent (juce::PropertiesFile&, std::unique_ptr<juce::AudioDeviceManager>,
+                   juce::File recordingsFolder = defaultRecordingsFolder());
     ~MainComponent() override;
 
     void paint (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
 
+    static juce::File defaultRecordingsFolder();
+
+    /** Everything is laid out at this size, and scaled to fit the window. */
+    static constexpr int designWidth = 960, designHeight = 540;
+
+    std::function<void (bool)> onFullScreen;
+    std::function<void()> onQuit;
+    void setFullScreen (bool);
+
     rack::Engine engine;
+    Recorder recorder;
     void prepare (double sampleRate);
     void refresh();
     juce::AudioDeviceManager* soundcards() { return devices.get(); }
@@ -100,7 +125,7 @@ public:
     juce::ComboBox inputChoice, outputChoice;
     juce::TextButton mute { "Mute" };
     juce::Label notice, status;
-    juce::TextButton noticeAction;
+    juce::TextButton noticeAction, record { "Record" };
 
 private:
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int,
@@ -122,6 +147,8 @@ private:
     std::unique_ptr<juce::XmlElement> savedSoundcard() const;
     void chooseOutput();
     void updateNotice();
+    void toggleRecording();
+    void updateRecording();
     void showAudioSettings();
     void updateDeviceInfo();
     void loadSettings();
@@ -149,7 +176,9 @@ private:
     bool gaveUp = false;
 
     juce::Label title;
-    juce::TextButton audioSettings { "Audio settings" };
+    juce::TextButton audioSettings { "Audio settings" }, fullScreen { "Full screen" }, quit { "Quit" }, openRecordings { "Open folder" };
+    bool isFullScreen = false;
+    std::vector<float> recordingBlock;
     LevelMeter inputMeter, outputMeter;
     Knob inputTrim, outputLevel;
     TunerPedal tunerPedal;

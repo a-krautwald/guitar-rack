@@ -288,8 +288,33 @@ void GatePedal::resized()
 }
 
 //==============================================================================
-MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_ptr<juce::AudioDeviceManager> manager)
-    : settings (settingsToUse),
+ScaledView::ScaledView (std::unique_ptr<juce::Component> c)
+    : content (std::move (c)), designSize (content->getWidth(), content->getHeight())
+{
+    setOpaque (true);
+    addAndMakeVisible (*content);
+    setSize (designSize.x, designSize.y);
+}
+
+void ScaledView::paint (juce::Graphics& g) { g.fillAll (stage); }
+
+void ScaledView::resized()
+{
+    const auto design = juce::Rectangle<int> (designSize.x, designSize.y).toFloat();
+    content->setTransform (juce::RectanglePlacement (juce::RectanglePlacement::centred)
+                               .getTransformToFit (design, getLocalBounds().toFloat()));
+}
+
+//==============================================================================
+juce::File MainComponent::defaultRecordingsFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Guitar Rack");
+}
+
+MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_ptr<juce::AudioDeviceManager> manager,
+                              juce::File recordingsFolder)
+    : recorder (std::move (recordingsFolder)),
+      settings (settingsToUse),
       devices (std::move (manager)),
       inputTrim ("Trim", " dB", -12.0, 24.0, 0.0, text),
       outputLevel ("Level", " dB", -60.0, 12.0, -12.0, text)
@@ -302,10 +327,11 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     status.setFont (font (14.0f));
     status.setColour (juce::Label::textColourId, dim);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &audioSettings, &inputChoice, &outputChoice, &inputMeter,
+    for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &audioSettings, &fullScreen, &record, &openRecordings, &inputChoice, &outputChoice, &inputMeter,
                                                              &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &gatePedal })
         addAndMakeVisible (c);
     addChildComponent (noticeAction);
+    addChildComponent (quit);
 
     notice.setFont (font (14.0f));
     notice.setColour (juce::Label::textColourId, amber);
@@ -323,6 +349,16 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
             case Notice::muted:       mute.setToggleState (false, juce::sendNotification); break;
             case Notice::none:        break;
         }
+    };
+    fullScreen.setTooltip ("Switch between full screen and a window (F11)");
+    fullScreen.onClick = [this] { if (onFullScreen) onFullScreen (! isFullScreen); };
+    quit.onClick = [this] { if (onQuit) onQuit(); };
+    record.setTooltip ("Record a sample (R). Your guitar without the pedals is saved alongside it");
+    record.onClick = [this] { toggleRecording(); };
+    openRecordings.onClick = [this]
+    {
+        recorder.directory().createDirectory();
+        (recorder.file().existsAsFile() ? recorder.file() : recorder.directory()).revealToUser();
     };
     outputChoice.setTitle ("Output");
     outputChoice.setTextWhenNothingSelected ("No output");
@@ -350,7 +386,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     gatePedal.footswitch.onStateChange = [this] { engine.gateOn = gatePedal.footswitch.getToggleState(); gatePedal.repaint(); };
 
     loadSettings();
-    setSize (960, 540);
+    setSize (designWidth, designHeight);
 
     if (devices != nullptr)
     {
@@ -394,10 +430,14 @@ void MainComponent::paint (juce::Graphics& g)
 void MainComponent::resized()
 {
     title.setBounds (12, 14, 300, 32);
-    audioSettings.setBounds (getWidth() - 146, 16, 130, 28);
-    noticeAction.setBounds (getWidth() - 286, 16, 130, 28);
-    notice.setBounds (180, 12, getWidth() - 180 - 294, 36);
-    status.setBounds (12, getHeight() - 38, getWidth() - 24, 28);
+    quit.setBounds (getWidth() - 76, 16, 60, 28);
+    fullScreen.setBounds (getWidth() - (isFullScreen ? 172 : 106), 16, 90, 28);
+    audioSettings.setBounds (fullScreen.getX() - 126, 16, 120, 28);
+    noticeAction.setBounds (audioSettings.getX() - 136, 16, 130, 28);
+    notice.setBounds (170, 10, noticeAction.getX() - 176, 40);
+    openRecordings.setBounds (getWidth() - 116, getHeight() - 40, 100, 28);
+    record.setBounds (getWidth() - 242, getHeight() - 40, 120, 28);
+    status.setBounds (12, getHeight() - 40, record.getX() - 24, 28);
 
     auto in = juce::Rectangle<int> (16, 60, 150, 432).reduced (14, 0).withTrimmedTop (38).withTrimmedBottom (14);
     inputChoice.setBounds (in.removeFromTop (28));
@@ -417,6 +457,17 @@ void MainComponent::resized()
 
 bool MainComponent::keyPressed (const juce::KeyPress& key)
 {
+    if (key == juce::KeyPress::F11Key && onFullScreen)
+    {
+        onFullScreen (! isFullScreen);
+        return true;
+    }
+    if (key == juce::KeyPress::escapeKey && isFullScreen && onFullScreen)
+    {
+        onFullScreen (false);
+        return true;
+    }
+
     const auto toggle = [] (juce::Button& b) { b.setToggleState (! b.getToggleState(), juce::sendNotification); return true; };
 
     switch (juce::CharacterFunctions::toLowerCase (key.getTextCharacter()))
@@ -424,8 +475,48 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         case 't': return toggle (tunerPedal.footswitch);
         case 'g': return toggle (gatePedal.footswitch);
         case 'm': return toggle (mute);
+        case 'r': toggleRecording(); return true;
         default:  return false;
     }
+}
+
+void MainComponent::setFullScreen (bool nowFullScreen)
+{
+    isFullScreen = nowFullScreen;
+    fullScreen.setButtonText (isFullScreen ? "Window" : "Full screen");
+    quit.setVisible (isFullScreen); // there's no title bar to close it with
+    resized();
+}
+
+void MainComponent::toggleRecording()
+{
+    if (recorder.isRecording())
+    {
+        recorder.stop();
+        if (recorder.lostAudio())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Some of the recording is missing",
+                                                    "The disk couldn't keep up.", {}, this);
+    }
+    else
+    {
+        const auto hasSoundcard = devices == nullptr || devices->getCurrentAudioDevice() != nullptr;
+        const auto error = recorder.start (hasSoundcard ? deviceSampleRate.load() : 0.0);
+        if (error.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Recording didn't start", error, {}, this);
+    }
+    updateRecording();
+}
+
+void MainComponent::updateRecording()
+{
+    // A recording can't change sample rate halfway through.
+    if (recorder.isRecording() && ! juce::exactlyEqual (recorder.sampleRate(), deviceSampleRate.load()))
+        recorder.stop();
+
+    const auto seconds = static_cast<int> (recorder.seconds());
+    record.setToggleState (recorder.isRecording(), juce::dontSendNotification);
+    record.setButtonText (recorder.isRecording() ? "Stop  " + juce::String (seconds / 60) + ":" + juce::String (seconds % 60).paddedLeft ('0', 2)
+                                                 : juce::String ("Record"));
 }
 
 //==============================================================================
@@ -469,11 +560,13 @@ void MainComponent::refresh()
     if (identicalStarts >= 3)
         stopRestartLoop();
 
+    updateRecording();
     updateNotice();
 }
 
 void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
+    recordingBlock.assign (static_cast<size_t> (juce::jmax (8192, device->getCurrentBufferSizeSamples())), 0.0f);
     prepare (device->getCurrentSampleRate());
     watchdog.opened();
 
@@ -507,7 +600,12 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* in, in
     const juce::ScopedNoDenormals noDenormals;
     const auto index = juce::jmin (inputIndex.load(), numIn - 1);
     watchdog.blockArrived (index >= 0 ? in[index] : nullptr, numSamples);
-    engine.process (index >= 0 ? in[index] : nullptr, numOut > 0 ? out[0] : nullptr, numOut > 1 ? out[1] : nullptr, numSamples);
+
+    const auto canRecord = index >= 0 && static_cast<size_t> (numSamples) <= recordingBlock.size();
+    engine.process (index >= 0 ? in[index] : nullptr, numOut > 0 ? out[0] : nullptr, numOut > 1 ? out[1] : nullptr, numSamples,
+                    canRecord ? recordingBlock.data() : nullptr);
+    if (canRecord)
+        recorder.write (recordingBlock.data(), in[index], numSamples);
 
     for (int c = 2; c < numOut; ++c)
         if (out[c] != nullptr)
@@ -784,8 +882,9 @@ void MainComponent::updateDeviceInfo()
     const auto roundTrip = device->getInputLatencyInSamples() + device->getOutputLatencyInSamples();
     status.setText (device->getTypeName() + ": " + device->getName() + "   |   " + juce::String (rate / 1000.0, 1) + " kHz   |   "
                         + juce::String (buffer) + " sample buffer   |   delay "
-                        + juce::String (1000.0 * roundTrip / rate, 1) + " ms, as reported by the driver",
+                        + juce::String (1000.0 * roundTrip / rate, 1) + " ms",
                     juce::dontSendNotification);
+    status.setTooltip ("The delay is what the driver reports");
 }
 
 /** Shows the one problem most worth fixing, with a button that fixes it. */

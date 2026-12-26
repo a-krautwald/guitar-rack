@@ -38,17 +38,75 @@ private:
     class MainWindow final : public juce::DocumentWindow
     {
     public:
-        explicit MainWindow (juce::PropertiesFile& settings)
-            : DocumentWindow (JUCE_APPLICATION_NAME_STRING, juce::Colour (0xff161518), minimiseButton | closeButton)
+        explicit MainWindow (juce::PropertiesFile& settingsToUse)
+            : DocumentWindow (JUCE_APPLICATION_NAME_STRING, juce::Colour (0xff161518), minimiseButton | maximiseButton | closeButton),
+              settings (settingsToUse)
         {
+            auto main = std::make_unique<MainComponent> (settings, std::make_unique<juce::AudioDeviceManager>());
+            component = main.get();
+            component->onFullScreen = [this] (bool on)
+            {
+                // Not straight away: this replaces the window that the click or key came from.
+                juce::MessageManager::callAsync ([safe = SafePointer<MainWindow> (this), on]
+                                                 { if (safe != nullptr) safe->setBorderless (on); });
+            };
+            component->onQuit = [] { getInstance()->systemRequestedQuit(); };
+
+            setTitleBarHeight (0);
+            setDropShadowEnabled (false);
             setUsingNativeTitleBar (true);
-            setContentOwned (new MainComponent (settings, std::make_unique<juce::AudioDeviceManager>()), true);
-            setResizable (false, false);
+            setContentOwned (new ScaledView (std::move (main)), true);
+            setResizable (true, false);
+            setResizeLimits (720, 405, 16384, 16384);
             centreWithSize (getWidth(), getHeight());
+            if (const auto saved = settings.getValue ("window"); saved.isNotEmpty())
+                restoreWindowStateFromString (saved);
+
+            setBorderless (settings.getBoolValue ("fullScreen", true));
             setVisible (true);
+            component->grabKeyboardFocus();
+        }
+
+        ~MainWindow() override
+        {
+            if (! borderless)
+                settings.setValue ("window", getWindowStateAsString());
+            settings.setValue ("fullScreen", borderless);
+            if (borderless)
+                juce::Desktop::getInstance().setKioskModeComponent (nullptr);
+        }
+
+        /** Full screen as an ordinary window without a frame, so switching to other programs is instant. */
+        void setBorderless (bool on)
+        {
+            if (std::exchange (borderless, on) != on)
+            {
+                auto& desktop = juce::Desktop::getInstance();
+                if (on)
+                {
+                    if (isVisible()) // otherwise it's still starting up, with no position of its own yet
+                        settings.setValue ("window", getWindowStateAsString());
+                    setUsingNativeTitleBar (false);
+                    desktop.setKioskModeComponent (this, false);
+                }
+                else
+                {
+                    desktop.setKioskModeComponent (nullptr);
+                    setUsingNativeTitleBar (true);
+                    if (! restoreWindowStateFromString (settings.getValue ("window")))
+                        centreWithSize (MainComponent::designWidth, MainComponent::designHeight);
+                }
+            }
+            component->setFullScreen (on);
+            component->grabKeyboardFocus();
         }
 
         void closeButtonPressed() override { getInstance()->systemRequestedQuit(); }
+
+    private:
+        juce::PropertiesFile& settings;
+        MainComponent* component = nullptr;
+        bool borderless = false;
     };
 
     std::unique_ptr<juce::PropertiesFile> settings;

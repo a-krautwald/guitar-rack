@@ -32,7 +32,8 @@ public:
         trim = output = 0.0f; // fades in
     }
 
-    void process (const float* in, float* left, float* right, int numSamples)
+    /** `recording`, if given, gets the sound before the output level and mute, so those don't affect recordings. */
+    void process (const float* in, float* left, float* right, int numSamples, float* recording = nullptr)
     {
         gate.setThreshold (gateThresholdDb.load());
         gate.setRelease (gateReleaseMs.load());
@@ -56,7 +57,10 @@ public:
 
             x *= trim;
             const auto gated = gate.process (x);
-            const auto y = limit ((useGate ? gated : x) * output);
+            const auto processed = useGate ? gated : x;
+            const auto y = limit (processed * output);
+            if (recording != nullptr)
+                recording[i] = limit (processed);
             outPeak = std::max (outPeak, std::abs (y));
 
             if (left != nullptr)  left[i] = y;

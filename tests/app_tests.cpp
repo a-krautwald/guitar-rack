@@ -173,7 +173,8 @@ struct FakeManager final : juce::AudioDeviceManager
 
 struct Session
 {
-    explicit Session (Machine m = {}) : window (settings, std::make_unique<FakeManager> (m)) {}
+    explicit Session (Machine m = {}) : window (settings, std::make_unique<FakeManager> (m), recordings) {}
+    ~Session() { recordings.deleteRecursively(); }
 
     float run (double seconds, bool frozen = false)
     {
@@ -190,6 +191,7 @@ struct Session
 
     juce::TemporaryFile file;
     juce::PropertiesFile settings { file.getFile(), {} };
+    juce::File recordings = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("rack-recordings", "");
     MainComponent window;
 };
 
@@ -316,6 +318,55 @@ void testUpgradeFromSaved128()
     check (openDevice != nullptr && openDevice->buffer == 512, "a saved size the driver isn't set to is ignored");
 }
 
+float loudest (const juce::File& file, double& seconds)
+{
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    const std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+    if (reader == nullptr)
+        return -1.0f;
+    juce::AudioBuffer<float> audio (1, static_cast<int> (reader->lengthInSamples));
+    reader->read (&audio, 0, audio.getNumSamples(), 0, true, false);
+    seconds = static_cast<double> (reader->lengthInSamples) / reader->sampleRate;
+    return audio.getMagnitude (0, audio.getNumSamples());
+}
+
+void testRecording()
+{
+    Session s;
+    s.run (0.5);
+    s.window.mute.setToggleState (true, juce::sendNotificationSync);
+    s.window.engine.inputTrimDb = 6.0f;
+    s.run (0.5);
+    s.window.record.onClick();
+    check (s.window.recorder.isRecording(), "recording starts");
+    for (int i = 0; i < 20; ++i)
+    {
+        s.run (0.1);
+        juce::Thread::sleep (5); // the simulated soundcard runs faster than real time
+    }
+    s.window.record.onClick();
+
+    const auto wet = s.window.recorder.file();
+    double wetSeconds = 0.0, drySeconds = 0.0;
+    const auto wetPeak = loudest (wet, wetSeconds);
+    const auto dryPeak = loudest (wet.getSiblingFile (wet.getFileNameWithoutExtension() + " dry.wav"), drySeconds);
+    check (! s.window.recorder.lostAudio(), "nothing is dropped");
+    check (juce::exactlyEqual (wetSeconds, s.window.recorder.seconds()) && wetSeconds > 2.0 && juce::exactlyEqual (wetSeconds, drySeconds), "both files are the right length");
+    check (std::abs (wetPeak - 0.4f) < 0.01f, "the main file has the processed sound, whatever the mute and output level");
+    check (std::abs (dryPeak - 0.2f) < 0.001f, "the dry file has the guitar alone");
+}
+
+void testScaling()
+{
+    auto content = std::make_unique<juce::Component>();
+    content->setSize (960, 540);
+    auto* inner = content.get();
+    ScaledView view (std::move (content));
+    view.setSize (1920, 1200);
+    check (view.getLocalArea (inner, inner->getLocalBounds()) == juce::Rectangle<int> (0, 60, 1920, 1080), "the layout fills a 16:10 screen, centred");
+}
+
 void testRecovery()
 {
     Session s;
@@ -349,6 +400,8 @@ int main (int argc, char* argv[])
     testFussyDriver();
     testUpgradeFromSaved128();
     testRecovery();
+    testRecording();
+    testScaling();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;
 }
