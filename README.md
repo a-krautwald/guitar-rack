@@ -2,7 +2,7 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
-Version 0.3.0 has, in the order the signal passes through them:
+Version 0.4.0 has, in the order the signal passes through them:
 
 | Pedal | What it does |
 | --- | --- |
@@ -13,8 +13,12 @@ Version 0.3.0 has, in the order the signal passes through them:
 | Overdrive | Soft clipping that keeps the lows tight, in the style of a Tube Screamer |
 | Fuzz | Two clipping stages for a thick wall of sound, in the style of a Big Muff |
 | Amp and cabinet | Basic valve-style amp with tone controls, and a 4x12 speaker |
+| Modulation | Chorus, phaser or tremolo |
+| Freeze | Holds the sound of the moment as an endless drone to play over |
+| Delay | Tape-style echo, up to endless repeats |
+| Reverb | A large hall, with tails of up to 30 seconds |
 
-Planned next: long reverb, delay, modulation and freeze, then a board you can rearrange with presets.
+Planned next: a board you can rearrange, with presets.
 
 ## Setting up
 
@@ -37,6 +41,9 @@ If something goes wrong with the soundcard, the details are in `%APPDATA%\Guitar
 | T | Tuner pedal: silences the output while you tune |
 | 1 to 5 | Pedals on or off, from left to right (G also works for the gate) |
 | 6, 7 | Amp, cabinet |
+| 8 | Modulation |
+| F or Space | Freeze |
+| D, V | Delay, reverb |
 | M | Mute |
 | R | Start or stop recording |
 | F11 | Switch between full screen and a window |
@@ -45,7 +52,7 @@ Double-click a knob to reset it.
 
 ## Recording
 
-Press **Record**, play, and press it again to stop. Each recording is saved as two WAV files in `Music\Guitar Rack`: the sound with the pedals, and your guitar on its own (ending in `dry`). Mute and the output level don't affect either. **Open folder** shows the latest one.
+Press **Record**, play, and press it again to stop. Each recording is saved as two WAV files in `Music\Guitar Rack`: the sound with the pedals in stereo, and your guitar on its own (ending in `dry`). Mute and the output level don't affect either. **Open folder** shows the latest one.
 
 ## Building
 

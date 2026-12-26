@@ -206,6 +206,7 @@ void testPedals()
                 *p = p->min + (p->max - p->min) * static_cast<float> (random() % 5) / 4.0f;
         for (auto* s : engine->switches)
             *s = random() % 2 == 0;
+        engine->freezeOn = random() % 3 == 0;
         engine->muted = false;
         const auto length = 4410;
         engine->process (note.data() + (round % 8) * length, y.data(), nullptr, length);
@@ -213,18 +214,94 @@ void testPedals()
             check (std::isfinite (y[static_cast<std::size_t> (i)]) && std::abs (y[static_cast<std::size_t> (i)]) <= 1.0f, "output is sane at any setting", round);
     }
 
-    for (auto* s : engine->switches)
-        *s = s->defaultValue;
-    for (auto* p : engine->parameters)
-        *p = p->defaultValue;
-    engine->outputDb = 0.0f;
+    const auto untouched = std::make_unique<rack::Engine>();
+    untouched->prepare (44100.0);
+    untouched->outputDb = 0.0f;
     std::vector<float> hush (44100), out (44100);
-    engine->process (hush.data(), out.data(), nullptr, 44100);
-    engine->process (hush.data(), out.data(), nullptr, 44100);
+    untouched->process (hush.data(), out.data(), nullptr, 44100);
+    untouched->process (hush.data(), out.data(), nullptr, 44100);
     float loudest = 0.0f;
     for (auto v : out)
         loudest = std::max (loudest, std::abs (v));
     check (loudest < 1.0e-4f, "silence in is silence out, even with the fuzz on", loudest);
+}
+
+std::vector<float> through (rack::Engine& engine, const std::vector<float>& x, std::vector<float>& right)
+{
+    std::vector<float> left (x.size());
+    right.resize (x.size());
+    engine.process (x.data(), left.data(), right.data(), static_cast<int> (x.size()));
+    return left;
+}
+
+float rms (const std::vector<float>& x)
+{
+    double sum = 0.0;
+    for (auto v : x)
+        sum += static_cast<double> (v * v);
+    return static_cast<float> (std::sqrt (sum / static_cast<double> (x.size())));
+}
+
+std::unique_ptr<rack::Engine> cleanEngine()
+{
+    auto engine = std::make_unique<rack::Engine>();
+    engine->prepare (44100.0);
+    for (auto* s : engine->switches)
+        *s = false;
+    engine->outputDb = 0.0f;
+    return engine;
+}
+
+void testSpace()
+{
+    const std::vector<float> silence (44100);
+    const auto note = sine (220.0, 44100.0, 1.0, 0.2);
+    std::vector<float> right;
+
+    auto engine = cleanEngine();
+    engine->freezeLevelDb = 0.0f;
+    const auto played = rms (through (*engine, note, right));
+    engine->freezeOn = true;
+    through (*engine, silence, right);
+    through (*engine, silence, right);
+    float quietest = 1.0f, loudest = 0.0f;
+    for (int second = 0; second < 20; ++second)
+    {
+        const auto level = rms (through (*engine, silence, right));
+        quietest = std::min (quietest, level);
+        loudest = std::max (loudest, level);
+    }
+    check (quietest > 0.5f * played && loudest < 1.6f * played, "freeze holds a note evenly", quietest / played);
+    const auto held = through (*engine, silence, right);
+    check (levelAt (held, 220.0, 44100.0) > 20.0 * levelAt (held, 330.0, 44100.0), "at the right pitch");
+    engine->freezeOn = false;
+    through (*engine, silence, right);
+    through (*engine, silence, right);
+    check (rms (through (*engine, silence, right)) < 1.0e-5f, "and lets go");
+
+    engine = cleanEngine();
+    engine->reverbOn = true;
+    engine->reverbSeconds = 10.0f;
+    through (*engine, note, right);
+    const auto early = rms (through (*engine, silence, right));
+    for (int second = 0; second < 4; ++second)
+        through (*engine, silence, right);
+    const auto later = rms (through (*engine, silence, right));
+    const auto fallen = 20.0f * std::log10 (early / later);
+    check (fallen > 20.0f && fallen < 42.0f, "a 10 second reverb falls about 6 dB a second", fallen);
+    engine->reverbOn = false;
+    check (rms (through (*engine, silence, right)) > 0.2f * later, "the tail rings on when it's switched off");
+
+    engine = cleanEngine();
+    engine->delayOn = true;
+    engine->delayRepeats = 10.0f;
+    engine->delayMix = 10.0f;
+    float peak = 0.0f;
+    through (*engine, note, right);
+    for (int second = 0; second < 60; ++second)
+        for (auto v : through (*engine, silence, right))
+            peak = std::max (peak, std::abs (v));
+    check (peak > 0.01f && peak < 0.99f, "endless repeats never run away", peak);
 }
 
 void testEngine()
@@ -275,6 +352,7 @@ int main()
     testOversampler();
     testOctave();
     testPedals();
+    testSpace();
     testEngine();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;

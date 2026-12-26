@@ -69,7 +69,7 @@ private:
     int recentCount = 0, silentFrames = 0;
 };
 
-/** Any pedal with up to three knobs and a footswitch. */
+/** Any pedal with a row of knobs and a footswitch. */
 class Pedal final : public juce::Component
 {
 public:
@@ -133,7 +133,7 @@ public:
     static juce::File defaultRecordingsFolder();
 
     /** Everything is laid out at this size, and scaled to fit the window. */
-    static constexpr int designWidth = 1440, designHeight = 810;
+    static constexpr int designWidth = 1600, designHeight = 900;
 
     std::function<void (bool)> onFullScreen;
     std::function<void()> onQuit;
@@ -190,7 +190,7 @@ private:
 
     rack::InputWatchdog watchdog;
     juce::String driverAvailable, driverError; // an ASIO driver that could be used instead of Windows audio
-    enum class Notice { none, noSoundcard, reopening, slowDriver, bigBuffer, unstable, muted } shownNotice = Notice::none;
+    enum class Notice { none, noSoundcard, reopening, slowDriver, bigBuffer, unstable, muted, quietInput } shownNotice = Notice::none;
 
     // The same configuration starting again and again means that the driver keeps rejecting it.
     juce::String lastStart;
@@ -202,16 +202,22 @@ private:
     std::unique_ptr<juce::XmlElement> reopenState;
     double reopenIn = 0.0;
 
+    // Listens for a guitar that comes in too quietly for the pedals to work as intended.
+    float loudestInput = 0.0f;
+    int inputTicks = 0;
+    bool inputIsQuiet = false;
+
     juce::Label title;
     juce::TextButton audioSettings { "Audio settings" }, fullScreen { "Full screen" }, quit { "Quit" }, openRecordings { "Open folder" };
     bool isFullScreen = false;
-    std::vector<float> recordingBlock;
+    std::vector<float> recordingLeft, recordingRight;
     LevelMeter inputMeter, outputMeter;
     Knob inputTrim, outputLevel;
     TunerPedal tunerPedal;
-    Pedal gatePedal, sustainPedal, octavePedal, overdrivePedal, fuzzPedal;
+    Pedal gatePedal, sustainPedal, octavePedal, overdrivePedal, fuzzPedal, modulationPedal, freezePedal, delayPedal, reverbPedal;
     AmpPanel ampPanel;
-    const std::array<Pedal*, 5> pedals { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal };
+    const std::array<Pedal*, 5> frontRow { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal };
+    const std::array<Pedal*, 4> spaceRow { &modulationPedal, &freezePedal, &delayPedal, &reverbPedal };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

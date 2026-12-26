@@ -48,7 +48,7 @@ jobs:
           Copy-Item "build/GuitarRack_artefacts/Release/Guitar Rack.exe", LICENSE, README.md package
       - uses: actions/upload-artifact@v4
         with:
-          name: GuitarRack-0.3.0-windows-x64
+          name: GuitarRack-0.4.0-windows-x64
           path: package
       - uses: actions/upload-artifact@v4
         with:

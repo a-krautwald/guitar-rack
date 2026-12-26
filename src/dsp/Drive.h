@@ -107,12 +107,12 @@ public:
 
     void reset()
     {
-        for (auto* f : { &rumble, &coupling, &low, &middle, &high })
+        for (auto* f : { &rumble, &coupling, &low, &middle, &high, &presence })
             f->reset();
         smooth.reset();
     }
 
-    void set (float gainKnob, float bassKnob, float midKnob, float trebleKnob)
+    void set (float gainKnob, float bassKnob, float midKnob, float trebleKnob, float presenceKnob)
     {
         gain = knobGain (gainKnob, 6.0f, 46.0f);
         // Quieter amps are turned up to match, so that the gain knob changes the dirt more than the loudness.
@@ -120,6 +120,7 @@ public:
         low.lowShelf (140.0, rate, 2.4 * (bassKnob - 5.0));
         middle.peak (600.0, rate, 0.6, 2.4 * (midKnob - 5.0));
         high.highShelf (2200.0, rate, 2.4 * (trebleKnob - 5.0));
+        presence.peak (3400.0, rate, 0.6, 2.4 * (presenceKnob - 5.0));
     }
 
     float process (float x)
@@ -128,12 +129,12 @@ public:
         x = std::tanh (gain * rumble.process (x) + bias) - atRest;
         x = smooth.lowPass (coupling.process (x));
         x = high.process (middle.process (low.process (x)));
-        return 0.16f * std::tanh (power * x); // about as loud as the clean guitar's attack
+        return 0.16f * presence.process (std::tanh (power * x)); // about as loud as the clean guitar's attack
     }
 
 private:
     double rate = 176400.0;
-    Biquad rumble, coupling, low, middle, high;
+    Biquad rumble, coupling, low, middle, high, presence;
     OnePole smooth;
     float gain = 1.0f, power = 1.0f;
 };
@@ -144,7 +145,7 @@ class Cabinet
 public:
     void prepare (double rate)
     {
-        filters[0].highPass (75.0, rate, 0.9);
+        filters[0].highPass (50.0, rate, 0.8); // low enough to let the octave pedal through
         filters[1].peak (115.0, rate, 1.1, 3.5);
         filters[2].peak (420.0, rate, 0.9, -4.0);
         filters[3].peak (2600.0, rate, 1.0, 5.0);

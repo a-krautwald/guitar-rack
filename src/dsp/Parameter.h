@@ -1,14 +1,17 @@
 #pragma once
 
 #include <atomic>
+#include <initializer_list>
+#include <vector>
 
 namespace rack
 {
 /** A knob. Set from any thread, read by the audio thread. The id is used in saved settings, so it mustn't change. */
 struct Parameter
 {
-    Parameter (const char* i, const char* n, const char* u, float lo, float hi, float def)
-        : id (i), name (n), unit (u), min (lo), max (hi), defaultValue (def), value (def) {}
+    Parameter (const char* i, const char* n, const char* u, float lo, float hi, float def,
+               std::initializer_list<const char*> names = {})
+        : id (i), name (n), unit (u), min (lo), max (hi), defaultValue (def), choices (names), value (def) {}
 
     float load() const          { return value.load (std::memory_order_relaxed); }
     void operator= (float v)    { value.store (v, std::memory_order_relaxed); }
@@ -17,6 +20,7 @@ struct Parameter
     const char* const name;
     const char* const unit;
     const float min, max, defaultValue;
+    const std::vector<const char*> choices; // names for the values 0, 1, 2... of a selector
 
 private:
     std::atomic<float> value;

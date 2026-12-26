@@ -2,7 +2,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
-/** Records quick samples: one WAV of the sound with the pedals, and one of the guitar on its own. */
+/** Records quick samples: one stereo WAV of the sound with the pedals, and one of the guitar on its own. */
 class Recorder final
 {
 public:
@@ -20,8 +20,8 @@ public:
 
         const auto name = "Guitar Rack_" + juce::Time::getCurrentTime().formatted ("%d%m%y_%H%M%S");
         const auto file = folder.getNonexistentChildFile (name, ".wav", false);
-        auto newWet = createWriter (file, sampleRate);
-        auto newDry = createWriter (file.getSiblingFile (file.getFileNameWithoutExtension() + " dry.wav"), sampleRate);
+        auto newWet = createWriter (file, sampleRate, 2);
+        auto newDry = createWriter (file.getSiblingFile (file.getFileNameWithoutExtension() + " dry.wav"), sampleRate, 1);
         if (newWet == nullptr || newDry == nullptr)
             return "Couldn't write to " + folder.getFullPathName();
 
@@ -47,13 +47,14 @@ public:
     }
 
     /** Audio thread. */
-    void write (const float* wetSamples, const float* drySamples, int numSamples)
+    void write (const float* wetLeft, const float* wetRight, const float* drySamples, int numSamples)
     {
         const juce::SpinLock::ScopedTryLockType sl (lock);
         if (! sl.isLocked() || wet == nullptr)
             return;
 
-        const auto wroteWet = wet->write (&wetSamples, numSamples);
+        const float* wetSamples[] = { wetLeft, wetRight };
+        const auto wroteWet = wet->write (wetSamples, numSamples);
         const auto wroteDry = dry->write (&drySamples, numSamples);
         if (! wroteWet || ! wroteDry)
             dropped = true;
@@ -68,7 +69,7 @@ public:
     const juce::File& directory() const { return folder; }
 
 private:
-    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> createWriter (const juce::File& target, double sampleRate)
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> createWriter (const juce::File& target, double sampleRate, int numChannels)
     {
         std::unique_ptr<juce::OutputStream> stream = target.createOutputStream();
         if (stream == nullptr)
@@ -76,7 +77,7 @@ private:
 
         auto writer = juce::WavAudioFormat().createWriterFor (stream, juce::AudioFormatWriterOptions {}
                                                                           .withSampleRate (sampleRate)
-                                                                          .withNumChannels (1)
+                                                                          .withNumChannels (numChannels)
                                                                           .withBitsPerSample (24));
         if (writer == nullptr)
             return nullptr;

@@ -4,7 +4,7 @@ namespace
 {
 const juce::Colour stage { 0xff161518 }, panel { 0xff222025 }, text { 0xffe6e0d4 }, dim { 0xff9a948a };
 const juce::Colour bone { 0xffcfc6b0 }, oxide { 0xff7a2e23 }, ink { 0xff1d1a17 };
-const juce::Rectangle<int> inputStrip { 16, 64, 150, 682 }, outputStrip { 1274, 64, 150, 682 };
+const juce::Rectangle<int> inputStrip { 16, 64, 150, 772 }, outputStrip { 1434, 64, 150, 772 };
 const juce::Colour amber { 0xffffa62b }, green { 0xff7fd069 }, red { 0xffff4b3a };
 
 void log (const juce::String& message)
@@ -76,7 +76,8 @@ void RackLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int wid
 //==============================================================================
 Knob::Knob (rack::Parameter& p, juce::Colour inkColour) : parameter (p)
 {
-    const auto whole = juce::String (p.unit).isNotEmpty();
+    const juce::String unit (p.unit);
+    const auto whole = unit == " dB" || unit == " ms" || ! p.choices.empty();
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     slider.setColour (juce::Slider::textBoxTextColourId, inkColour);
@@ -84,6 +85,18 @@ Knob::Knob (rack::Parameter& p, juce::Colour inkColour) : parameter (p)
     slider.setRange (p.min, p.max, whole ? 1.0 : 0.1);
     slider.setNumDecimalPlacesToDisplay (whole ? 0 : 1);
     slider.setTextValueSuffix (p.unit);
+    if (! p.choices.empty())
+    {
+        slider.textFromValueFunction = [&p] (double v) { return juce::String (p.choices[static_cast<size_t> (juce::roundToInt (v))]); };
+        slider.valueFromTextFunction = [&p] (const juce::String& typed)
+        {
+            for (size_t i = 0; i < p.choices.size(); ++i)
+                if (juce::String (p.choices[i]).startsWithIgnoreCase (typed.trim()))
+                    return static_cast<double> (i);
+            return static_cast<double> (p.load());
+        };
+        slider.updateText();
+    }
     slider.setDoubleClickReturnValue (true, p.defaultValue);
     slider.setTitle (p.name);
     slider.onValueChange = [this] { parameter = static_cast<float> (slider.getValue()); };
@@ -207,7 +220,7 @@ void TunerPedal::paint (juce::Graphics& g)
 {
     drawEnclosure (g, getLocalBounds(), bone);
 
-    const auto screen = getLocalBounds().reduced (24).withHeight (170).toFloat();
+    const auto screen = getLocalBounds().reduced (18).withTrimmedRight (112).toFloat();
     g.setColour (juce::Colour (0xff0d0c0e));
     g.fillRoundedRectangle (screen, 6.0f);
 
@@ -234,7 +247,7 @@ void TunerPedal::paint (juce::Graphics& g)
     g.drawText ("flat", captions, juce::Justification::left);
     g.drawText ("sharp", captions, juce::Justification::right);
 
-    const auto noteArea = screen.withHeight (104.0f);
+    const auto noteArea = screen.withHeight (108.0f);
     if (reading)
     {
         g.setColour (colour);
@@ -256,15 +269,16 @@ void TunerPedal::paint (juce::Graphics& g)
 
     g.setColour (ink);
     g.setFont (font (24.0f, true));
-    g.drawText ("TUNER", 28, 208, 200, 28, juce::Justification::left);
+    const auto side = getLocalBounds().removeFromRight (128).withTrimmedRight (12);
+    g.drawText ("TUNER", side.withTop (24).withHeight (28), juce::Justification::centred);
     g.setFont (font (13.0f));
-    g.drawFittedText (footswitch.getToggleState() ? "Output silenced" : "Always listening. Step on it to silence the output",
-                      28, 236, 196, 36, juce::Justification::topLeft, 2, 1.0f);
+    g.drawFittedText (footswitch.getToggleState() ? "Output silenced" : "Step on it to silence the output",
+                      side.withTop (52).withHeight (36), juce::Justification::centredTop, 2, 1.0f);
 }
 
 void TunerPedal::resized()
 {
-    footswitch.setBounds (getWidth() - 100, 200, 74, 90);
+    footswitch.setBounds (getLocalBounds().removeFromRight (128).withTrimmedRight (12).withTop (getHeight() - 108).withHeight (90).withSizeKeepingCentre (74, 90));
 }
 
 //==============================================================================
@@ -295,22 +309,17 @@ void Pedal::paint (juce::Graphics& g)
     drawEnclosure (g, getLocalBounds(), body);
     g.setColour (ink);
     g.setFont (font (21.0f, true));
-    g.drawText (getName().toUpperCase(), 0, 226, getWidth(), 26, juce::Justification::centred);
+    g.drawText (getName().toUpperCase(), 0, getHeight() - 142, getWidth(), 26, juce::Justification::centred);
     g.setFont (font (13.0f));
-    g.drawText (footswitch.getToggleState() ? caption : "Bypassed", 0, 249, getWidth(), 18, juce::Justification::centred);
+    g.drawText (footswitch.getToggleState() ? caption : "Bypassed", 0, getHeight() - 118, getWidth(), 18, juce::Justification::centred);
 }
 
 void Pedal::resized()
 {
-    constexpr int width = 90, height = 102;
     const auto count = static_cast<int> (knobs.size());
-    const auto top = count > 2 ? 18 : 66;
+    const auto width = juce::jmin (90, (getWidth() - 12) / count);
     for (int i = 0; i < count; ++i)
-    {
-        const auto alone = i == 2;
-        const auto x = alone ? (getWidth() - width) / 2 : getWidth() / 2 - width + i * width;
-        knobs[static_cast<size_t> (i)]->setBounds (x, top + (alone ? height : 0), width, height);
-    }
+        knobs[static_cast<size_t> (i)]->setBounds (getWidth() / 2 - count * width / 2 + i * width, 20, width, 100);
     footswitch.setBounds ((getWidth() - 74) / 2, getHeight() - 98, 74, 90);
 }
 
@@ -318,7 +327,7 @@ void Pedal::resized()
 AmpPanel::AmpPanel (rack::Engine& engine)
     : ampSwitch (engine.ampOn, "Amp", "6"), cabinetSwitch (engine.cabinetOn, "Speaker cabinet", "7")
 {
-    for (auto* p : { &engine.ampGain, &engine.ampBass, &engine.ampMid, &engine.ampTreble })
+    for (auto* p : { &engine.ampGain, &engine.ampBass, &engine.ampMid, &engine.ampTreble, &engine.ampPresence })
         addAndMakeVisible (*knobs.emplace_back (std::make_unique<Knob> (*p, ink)));
     addAndMakeVisible (ampSwitch);
     addAndMakeVisible (cabinetSwitch);
@@ -341,7 +350,7 @@ void AmpPanel::paint (juce::Graphics& g)
     g.drawRoundedRectangle (r, 10.0f, 2.0f);
 
     // Speaker cloth
-    const auto cloth = getLocalBounds().reduced (18).withTrimmedBottom (138);
+    const auto cloth = getLocalBounds().reduced (14).withTrimmedBottom (130);
     g.setColour (juce::Colour (0xff37332f));
     g.fillRect (cloth);
     g.saveState();
@@ -355,10 +364,10 @@ void AmpPanel::paint (juce::Graphics& g)
     g.restoreState();
     g.setColour (bone);
     g.drawRect (cloth, 2);
-    g.setFont (font (34.0f, true));
+    g.setFont (font (26.0f, true));
     g.drawText ("AMP", cloth, juce::Justification::centred);
 
-    const auto plate = getLocalBounds().reduced (18).removeFromBottom (126);
+    const auto plate = getLocalBounds().reduced (14).removeFromBottom (122);
     g.setColour (bone);
     g.fillRoundedRectangle (plate.toFloat(), 4.0f);
     g.setColour (ink);
@@ -369,9 +378,9 @@ void AmpPanel::paint (juce::Graphics& g)
 
 void AmpPanel::resized()
 {
-    const auto plate = getLocalBounds().reduced (18).removeFromBottom (126);
+    const auto plate = getLocalBounds().reduced (14).removeFromBottom (122);
     for (size_t i = 0; i < knobs.size(); ++i)
-        knobs[i]->setBounds (plate.getX() + 16 + static_cast<int> (i) * 116, plate.getY() + 8, 108, 112);
+        knobs[i]->setBounds (plate.getX() + 16 + static_cast<int> (i) * 116, plate.getY() + 7, 108, 108);
     ampSwitch.setBounds (plate.getRight() - 196, plate.getY() + 28, 74, 90);
     cabinetSwitch.setBounds (plate.getRight() - 94, plate.getY() + 28, 74, 90);
 }
@@ -414,6 +423,13 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
       overdrivePedal ("Overdrive", "4", juce::Colour (0xff4f7042), text, engine.overdriveOn,
                       { &engine.overdriveDrive, &engine.overdriveTone, &engine.overdriveLevelDb }),
       fuzzPedal ("Fuzz", "5", oxide, text, engine.fuzzOn, { &engine.fuzzAmount, &engine.fuzzTone, &engine.fuzzLevelDb }),
+      modulationPedal ("Modulation", "8", juce::Colour (0xff2c6e63), text, engine.modulationOn,
+                       { &engine.modulationType, &engine.modulationSpeed, &engine.modulationDepth }),
+      freezePedal ("Freeze", "F or Space", juce::Colour (0xffb9cbd3), ink, engine.freezeOn, { &engine.freezeLevelDb, &engine.freezeFade }),
+      delayPedal ("Delay", "D", juce::Colour (0xff8a6a2c), text, engine.delayOn,
+                  { &engine.delayMs, &engine.delayRepeats, &engine.delayTone, &engine.delayMix }),
+      reverbPedal ("Reverb", "V", juce::Colour (0xff27324f), text, engine.reverbOn,
+                   { &engine.reverbSeconds, &engine.reverbTone, &engine.reverbMix }),
       ampPanel (engine)
 {
     setLookAndFeel (&lookAndFeel);
@@ -427,8 +443,11 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &audioSettings, &fullScreen, &record, &openRecordings, &inputChoice, &outputChoice, &inputMeter,
                                                              &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &ampPanel })
         addAndMakeVisible (c);
-    for (auto* p : pedals)
+    for (auto* p : frontRow)
         addAndMakeVisible (p);
+    for (auto* p : spaceRow)
+        addAndMakeVisible (p);
+    freezePedal.setCaption ("Holding");
     gatePedal.knobs[0]->slider.setTooltip ("Turn up until the hum stops when you're not playing");
     addChildComponent (noticeAction);
     addChildComponent (quit);
@@ -447,6 +466,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
             case Notice::bigBuffer:   showDriverSettings(); break;
             case Notice::unstable:    openSoundcard(); break;
             case Notice::muted:       mute.setToggleState (false, juce::sendNotification); break;
+            case Notice::quietInput:  settings.setValue ("quietInputDismissed", true); break;
             case Notice::reopening:
             case Notice::none:        break;
         }
@@ -518,7 +538,8 @@ void MainComponent::paint (juce::Graphics& g)
 
     // The patch cable running behind the pedals.
     g.setColour (juce::Colour (0xff34313a));
-    g.fillRect (inputStrip.getRight(), 560, outputStrip.getX() - inputStrip.getRight(), 6);
+    g.fillRect (inputStrip.getRight(), 420, outputStrip.getX() - inputStrip.getRight(), 6);
+    g.fillRect (inputStrip.getRight(), 700, outputStrip.getX() - inputStrip.getRight(), 6);
 }
 
 void MainComponent::resized()
@@ -545,11 +566,18 @@ void MainComponent::resized()
     outputLevel.setBounds (out.removeFromBottom (134));
     outputMeter.setBounds (out.reduced (46, 12));
 
-    // Tuner and amp at the back, pedals in front in the order the signal passes through them.
-    tunerPedal.setBounds (182, 64, 330, 302);
-    ampPanel.setBounds (526, 64, 732, 302);
-    for (size_t i = 0; i < pedals.size(); ++i)
-        pedals[i]->setBounds (182 + static_cast<int> (i) * 218, 380, 204, 366);
+    // Tuner and amp at the back, then the pedals before the amp, then the ones after it, all in signal order.
+    tunerPedal.setBounds (182, 64, 384, 212);
+    ampPanel.setBounds (580, 64, 838, 212);
+    const auto layOut = [] (const auto& row, int y)
+    {
+        const auto count = static_cast<int> (row.size());
+        const auto width = (1236 - 14 * (count - 1)) / count;
+        for (int i = 0; i < count; ++i)
+            row[static_cast<size_t> (i)]->setBounds (182 + i * (width + 14), y, width, 268);
+    };
+    layOut (frontRow, 288);
+    layOut (spaceRow, 568);
 }
 
 bool MainComponent::keyPressed (const juce::KeyPress& key)
@@ -576,6 +604,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         case '5': return toggle (fuzzPedal.footswitch);
         case '6': return toggle (ampPanel.ampSwitch);
         case '7': return toggle (ampPanel.cabinetSwitch);
+        case '8': return toggle (modulationPedal.footswitch);
+        case ' ':
+        case 'f': return toggle (freezePedal.footswitch);
+        case 'd': return toggle (delayPedal.footswitch);
+        case 'v': return toggle (reverbPedal.footswitch);
         case 't': return toggle (tunerPedal.footswitch);
         case 'g': return toggle (gatePedal.footswitch);
         case 'm': return toggle (mute);
@@ -650,7 +683,17 @@ void MainComponent::refresh()
 
     tunerPedal.show (received && tunerSampleRate > 0.0 ? tuner.analyse() : std::nullopt);
     gatePedal.setCaption (engine.gateOpen ? "Open" : "Closed");
-    inputMeter.update (engine.takeInputPeak());
+    const auto inputPeak = engine.takeInputPeak();
+    inputMeter.update (inputPeak);
+    loudestInput = juce::jmax (loudestInput, inputPeak);
+    if (loudestInput > 0.1f)
+        inputIsQuiet = false;
+    if (++inputTicks >= 600) // every 20 seconds
+    {
+        inputIsQuiet = loudestInput > 0.006f && loudestInput < 0.1f; // being played, but never above -20 dB
+        loudestInput = 0.0f;
+        inputTicks = 0;
+    }
     outputMeter.update (engine.takeOutputPeak());
 
     if (devices != nullptr && devices->getCurrentAudioDevice() != nullptr && settingsWindow == nullptr
@@ -683,7 +726,8 @@ void MainComponent::refresh()
 
 void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
-    recordingBlock.assign (static_cast<size_t> (juce::jmax (8192, device->getCurrentBufferSizeSamples())), 0.0f);
+    recordingLeft.assign (static_cast<size_t> (juce::jmax (8192, device->getCurrentBufferSizeSamples())), 0.0f);
+    recordingRight = recordingLeft;
     prepare (device->getCurrentSampleRate());
     watchdog.opened();
 
@@ -718,11 +762,11 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* in, in
     const auto index = juce::jmin (inputIndex.load(), numIn - 1);
     watchdog.blockArrived (index >= 0 ? in[index] : nullptr, numSamples);
 
-    const auto canRecord = index >= 0 && static_cast<size_t> (numSamples) <= recordingBlock.size();
+    const auto canRecord = index >= 0 && static_cast<size_t> (numSamples) <= recordingLeft.size();
     engine.process (index >= 0 ? in[index] : nullptr, numOut > 0 ? out[0] : nullptr, numOut > 1 ? out[1] : nullptr, numSamples,
-                    canRecord ? recordingBlock.data() : nullptr);
+                    canRecord ? recordingLeft.data() : nullptr, canRecord ? recordingRight.data() : nullptr);
     if (canRecord)
-        recorder.write (recordingBlock.data(), in[index], numSamples);
+        recorder.write (recordingLeft.data(), recordingRight.data(), in[index], numSamples);
 
     for (int c = 2; c < numOut; ++c)
         if (out[c] != nullptr)
@@ -1055,6 +1099,12 @@ void MainComponent::updateNotice()
         message = "For less delay, lower the buffer size in the driver's own settings";
         action = "Driver settings";
     }
+    else if (inputIsQuiet && ! settings.getBoolValue ("quietInputDismissed"))
+    {
+        shownNotice = Notice::quietInput;
+        message = "Your guitar comes in quietly. Turn up its input gain on the soundcard until the meter reaches amber";
+        action = "Don't show again";
+    }
     else
     {
         shownNotice = Notice::none;
@@ -1093,7 +1143,9 @@ void MainComponent::loadSettings()
 
     inputTrim.sync();
     outputLevel.sync();
-    for (auto* p : pedals)
+    for (auto* p : frontRow)
+        p->sync();
+    for (auto* p : spaceRow)
         p->sync();
     ampPanel.sync();
     mute.setToggleState (engine.muted.load(), juce::sendNotificationSync);

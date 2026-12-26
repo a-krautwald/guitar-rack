@@ -113,7 +113,7 @@ struct FakeDevice final : juce::AudioIODevice
         for (int done = 0; done < 1600; done += buffer)
         {
             for (auto& x : guitar)
-                x = frozen ? 0.1f : 0.2f * static_cast<float> (std::sin (0.0144 * t++));
+                x = frozen ? 0.1f : level * static_cast<float> (std::sin (0.0144 * t++));
             callback->audioDeviceIOCallbackWithContext (in, inputs.countNumberOfSetBits(), out, outputs.countNumberOfSetBits(), buffer, {});
             for (auto y : left)
                 peak = juce::jmax (peak, std::abs (y));
@@ -127,6 +127,7 @@ struct FakeDevice final : juce::AudioIODevice
     static inline bool alwaysResets = false, panelBlocks = false;
     const int seenSize = getTypeName() == "ASIO" ? driverSize : 512;
     double t = 0.0;
+    float level = 0.2f;
     juce::BigInteger inputs, outputs;
     juce::AudioIODeviceCallback* callback = nullptr;
 };
@@ -337,15 +338,16 @@ void testUpgradeFromSaved128()
     check (openDevice != nullptr && openDevice->buffer == 512, "a saved size the driver isn't set to is ignored");
 }
 
-float loudest (const juce::File& file, double& seconds)
+float loudest (const juce::File& file, double& seconds, int& channels)
 {
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
     const std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
     if (reader == nullptr)
         return -1.0f;
-    juce::AudioBuffer<float> audio (1, static_cast<int> (reader->lengthInSamples));
-    reader->read (&audio, 0, audio.getNumSamples(), 0, true, false);
+    juce::AudioBuffer<float> audio (static_cast<int> (reader->numChannels), static_cast<int> (reader->lengthInSamples));
+    channels = audio.getNumChannels();
+    reader->read (&audio, 0, audio.getNumSamples(), 0, true, true);
     seconds = static_cast<double> (reader->lengthInSamples) / reader->sampleRate;
     return audio.getMagnitude (0, audio.getNumSamples());
 }
@@ -369,11 +371,13 @@ void testRecording()
 
     const auto wet = s.window.recorder.file();
     double wetSeconds = 0.0, drySeconds = 0.0;
-    const auto wetPeak = loudest (wet, wetSeconds);
-    const auto dryPeak = loudest (wet.getSiblingFile (wet.getFileNameWithoutExtension() + " dry.wav"), drySeconds);
+    int wetChannels = 0, dryChannels = 0;
+    const auto wetPeak = loudest (wet, wetSeconds, wetChannels);
+    const auto dryPeak = loudest (wet.getSiblingFile (wet.getFileNameWithoutExtension() + " dry.wav"), drySeconds, dryChannels);
     check (! s.window.recorder.lostAudio(), "nothing is dropped");
     check (juce::exactlyEqual (wetSeconds, s.window.recorder.seconds()) && wetSeconds > 2.0 && juce::exactlyEqual (wetSeconds, drySeconds), "both files are the right length");
     check (std::abs (wetPeak - 0.4f) < 0.01f, "the main file has the processed sound, whatever the mute and output level");
+    check (wetChannels == 2 && dryChannels == 1, "the main file is stereo, the dry one mono");
     check (std::abs (dryPeak - 0.2f) < 0.001f, "the dry file has the guitar alone");
 }
 
@@ -391,6 +395,20 @@ void testSettingsAreKept()
     check (std::abs (window.engine.fuzzTone.load() - 8.5f) < 0.01f && window.engine.octaveOn.load() && ! window.engine.cabinetOn.load(),
            "knobs and pedals are remembered");
     check (window.keyPressed (juce::KeyPress ('3', {}, '3')) && ! window.engine.octaveOn.load(), "number keys work the pedals");
+}
+
+void testQuietInput()
+{
+    Session s;
+    s.settings.setValue ("driverSettingsOffered", true);
+    s.run (21.0);
+    check (s.window.notice.getText().isEmpty(), "a healthy input level isn't complained about");
+    openDevice->level = 0.04f; // about -28 dB
+    s.run (41.0);
+    check (s.window.notice.getText().contains ("quietly"), "a quiet guitar is pointed out");
+    openDevice->level = 0.2f;
+    s.run (0.5);
+    check (s.window.notice.getText().isEmpty(), "until it's turned up");
 }
 
 void testScaling()
@@ -439,6 +457,7 @@ int main (int argc, char* argv[])
     testRecovery();
     testRecording();
     testSettingsAreKept();
+    testQuietInput();
     testScaling();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;
