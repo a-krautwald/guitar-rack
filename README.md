@@ -1,8 +1,8 @@
 # Guitar Rack
 
-A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
-
 ![The whole board: tuner and amp at the top, two rows of pedals below, with input and output meters at the sides](docs/screenshots/window.jpg)
+
+A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
 Version 0.9.0 has these, in the order the signal passes through them until you move them:
 
