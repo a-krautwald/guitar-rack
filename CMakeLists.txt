@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-project(GuitarRack VERSION 0.7.0 LANGUAGES C CXX)
+project(GuitarRack VERSION 0.8.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,9 +29,14 @@ if(GUITAR_RACK_BUILD_APP)
     endif()
 
     # JUCE and the window are compiled once and shared by the app and its tests.
-    add_library(rack_app STATIC src/app/MainComponent.cpp src/app/Presets.cpp)
+    juce_add_binary_data(rack_fonts SOURCES
+        assets/fonts/BarlowCondensed-SemiBold.ttf
+        assets/fonts/NewRocker-Regular.ttf
+        assets/fonts/PermanentMarker-Regular.ttf)
+    add_library(rack_app STATIC src/app/MainComponent.cpp src/app/Look.cpp src/app/Presets.cpp)
     target_link_libraries(rack_app
         PRIVATE
+            rack_fonts
             juce::juce_audio_utils
             juce::juce_gui_extra
         PUBLIC

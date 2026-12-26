@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Look.h"
 #include "Presets.h"
 #include "Recorder.h"
 #include "dsp/Engine.h"
@@ -8,7 +9,7 @@
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
-/** Shared drawing for knobs, footswitches and buttons. */
+/** Draws the standard controls to match the pedals. */
 class RackLookAndFeel final : public juce::LookAndFeel_V4
 {
 public:
@@ -16,12 +17,20 @@ public:
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height, float position,
                            float startAngle, float endAngle, juce::Slider&) override;
     juce::Label* createSliderTextBox (juce::Slider&) override;
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&, bool highlighted, bool down) override;
+    juce::Font getTextButtonFont (juce::TextButton&, int height) override;
+    void drawComboBox (juce::Graphics&, int width, int height, bool down, int, int, int, int, juce::ComboBox&) override;
+    juce::Font getComboBoxFont (juce::ComboBox&) override;
+    juce::Font getPopupMenuFont() override;
+
+private:
+    look::KeepAssets keepAssets;
 };
 
 class Knob final : public juce::Component
 {
 public:
-    Knob (rack::Parameter&, juce::Colour ink);
+    Knob (rack::Parameter&, juce::Colour ink, look::Finish::Knob);
     void resized() override;
     void sync() { slider.setValue (parameter.load(), juce::dontSendNotification); }
 
@@ -32,13 +41,17 @@ private:
     juce::Label label;
 };
 
-/** A stomp switch with its status light above it. */
+/** A stomp switch with its status light above it, or a rocker switch that lights up. */
 class Footswitch final : public juce::Button
 {
 public:
     Footswitch (rack::Switch&, const juce::String& name, const juce::String& key);
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
     void sync() { setToggleState (parameter.load(), juce::dontSendNotification); }
+
+    bool isRocker = false; // as on an amp
+    /** Drawn by the panel it's on, since the glow reaches past the switch. */
+    void paintGlow (juce::Graphics&) const;
 
 private:
     rack::Switch& parameter;
@@ -82,13 +95,14 @@ private:
     std::optional<rack::TunerReading> reading;
     std::array<float, 5> recent {};
     int recentCount = 0, silentFrames = 0;
+    look::Picture face;
 };
 
 /** Any pedal with a row of knobs and a footswitch. Drag it by its body to move it. */
 class Pedal final : public juce::Component
 {
 public:
-    Pedal (rack::Engine::Unit, const juce::String& name, const juce::String& key, juce::Colour body, juce::Colour ink,
+    Pedal (rack::Engine::Unit, const juce::String& name, const juce::String& key,
            rack::Switch* onOff, std::initializer_list<rack::Parameter*>);
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -107,13 +121,15 @@ public:
 
     std::function<void (juce::Point<int> topLeft)> onDrag; // where it would like to be, in the parent
     std::function<void()> onDrop;
+    std::function<bool()> isMoving;
 
 private:
     std::vector<std::unique_ptr<StompButton>> stomps;
     juce::Point<int> grabbedAt;
     bool dragging = false;
-    juce::Colour body, ink;
+    juce::Colour ink;
     juce::String caption;
+    std::array<look::Picture, 2> faces; // bypassed, and on
 };
 
 class AmpPanel final : public juce::Component
@@ -128,6 +144,7 @@ public:
 
 private:
     std::vector<std::unique_ptr<Knob>> knobs;
+    std::array<look::Picture, 2> faces; // off, and on
 };
 
 /** Scales the fixed layout to whatever size the window is, keeping its shape. */
@@ -254,6 +271,7 @@ private:
     juce::Label title;
     juce::TextButton audioSettings { "Audio settings" }, fullScreen { "Full screen" }, quit { "Quit" }, openRecordings { "Open folder" };
     bool isFullScreen = false;
+    look::Picture floor;
     std::vector<float> recordingLeft, recordingRight;
     LevelMeter inputMeter, outputMeter;
     Knob inputTrim, outputLevel;

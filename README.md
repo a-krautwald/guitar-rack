@@ -2,7 +2,7 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
-Version 0.7.0 has these, in the order the signal passes through them until you move them:
+Version 0.8.0 has these, in the order the signal passes through them until you move them:
 
 | Pedal | What it does |
 | --- | --- |
@@ -21,7 +21,7 @@ Version 0.7.0 has these, in the order the signal passes through them until you m
 
 ## The board
 
-Drag a pedal by its body to move it. The upper row plays into the amp, and the lower row comes after it. Order matters: a reverb before the fuzz turns into a roaring wash, and after the amp it's a room. The octave, overdrive, fuzz and amp have a single input, so a stereo sound becomes mono when it passes through them. With the keyboard, tab to a pedal and use Ctrl and the arrow keys.
+Drag a pedal by its body to move it. A pedal that's bypassed is dimmed, and its light is off. The upper row plays into the amp, and the lower row comes after it. Order matters: a reverb before the fuzz turns into a roaring wash, and after the amp it's a room. The octave, overdrive, fuzz and amp have a single input, so a stereo sound becomes mono when it passes through them. With the keyboard, tab to a pedal and use Ctrl and the arrow keys.
 
 ## Presets
 
@@ -86,4 +86,6 @@ ctest --test-dir build-dsp
 
 Copyright (C) 2026 Krautwald. Licensed under the [GNU Affero General Public License v3](LICENSE).
 
-It uses [JUCE](https://juce.com) under the AGPLv3 and the Steinberg ASIO headers bundled with JUCE under the GPLv3. ASIO is a trademark and software of Steinberg Media Technologies GmbH.
+It uses [JUCE](https://juce.com) under the AGPLv3 and the Steinberg ASIO headers bundled with JUCE under the GPLv3. The lettering is New Rocker and Barlow Condensed, under the SIL Open Font License, and Permanent Marker, under the Apache License 2.0. Their licences are in `assets/fonts`, and in the `fonts` folder of the download. The artwork is drawn in code, in `src/app/Look.cpp`.
+
+ASIO is a trademark and software of Steinberg Media Technologies GmbH.

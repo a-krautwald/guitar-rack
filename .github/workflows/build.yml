@@ -46,9 +46,11 @@ jobs:
         run: |
           New-Item -ItemType Directory package | Out-Null
           Copy-Item "build/GuitarRack_artefacts/Release/Guitar Rack.exe", LICENSE, README.md package
+          New-Item -ItemType Directory package/fonts | Out-Null
+          Copy-Item assets/fonts/*.txt package/fonts
       - uses: actions/upload-artifact@v4
         with:
-          name: GuitarRack-0.7.0-windows-x64
+          name: GuitarRack-0.8.0-windows-x64
           path: package
       - uses: actions/upload-artifact@v4
         with:

@@ -2,7 +2,7 @@
 
 #include <iostream>
 
-/** Usage: ui_snapshot <output.png>. Plays a slightly flat low E through the real window and engine. */
+/** Usage: ui_snapshot <output.png> [scale]. Plays a slightly flat low E through the real window and engine. */
 int main (int argc, char* argv[])
 {
     if (argc < 2)
@@ -34,10 +34,11 @@ int main (int argc, char* argv[])
         window.refresh();
     }
 
+    const auto scale = argc > 2 ? juce::String (argv[2]).getFloatValue() : 1.0f;
     const juce::File file (juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]));
     file.deleteFile();
     juce::FileOutputStream stream (file);
-    const auto ok = juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds()), stream);
+    const auto ok = juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds(), true, scale), stream);
     std::cout << (ok ? "wrote " : "failed ") << file.getFullPathName() << std::endl;
     return ok ? 0 : 1;
 }
