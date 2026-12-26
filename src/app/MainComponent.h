@@ -4,6 +4,7 @@
 #include "Presets.h"
 #include "Recorder.h"
 #include "Steam.h"
+#include "TempoStrip.h"
 #include "dsp/Engine.h"
 #include "dsp/InputWatchdog.h"
 #include "dsp/Tuner.h"
@@ -28,17 +29,35 @@ private:
     look::KeepAssets keepAssets;
 };
 
+/** The name of a knob that sets a time or speed. Click it to have the knob follow the tempo. */
+class SyncButton final : public juce::Button
+{
+public:
+    SyncButton (const juce::String& name, juce::Colour ink);
+    void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+
+private:
+    juce::Colour ink;
+};
+
 class Knob final : public juce::Component
 {
 public:
     Knob (rack::Parameter&, juce::Colour ink, look::Finish::Knob);
     void resized() override;
-    void sync() { slider.setValue (parameter.load(), juce::dontSendNotification); }
+    void sync();
 
     juce::Slider slider;
+    std::unique_ptr<SyncButton> syncButton; // instead of a plain name
+    /** The tempo that a knob with a sync button follows. */
+    std::function<rack::Tempo()> tempo;
 
 private:
+    /** Has the slider turn the parameter itself, or the number of beats while it follows the tempo. */
+    void turn (rack::Parameter&);
+
     rack::Parameter& parameter;
+    rack::Parameter* turned = nullptr;
     juce::Label label;
 };
 
@@ -221,6 +240,7 @@ public:
     void refresh();
     juce::AudioDeviceManager* soundcards() { return devices.get(); }
 
+    TempoStrip tempoStrip { engine };
     Steam steam; // rises from the amp when it's driven hard
     juce::ComboBox inputChoice, outputChoice, presetChoice;
     juce::TextButton mute { "Mute" };

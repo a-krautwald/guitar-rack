@@ -591,6 +591,71 @@ void testBuildingABoard()
     }
 }
 
+void testTempoStrip()
+{
+    using Unit = rack::Engine::Unit;
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    {
+        MainComponent window (settings, nullptr);
+        auto& engine = window.engine;
+        auto& strip = window.tempoStrip;
+        window.prepare (48000.0);
+        for (int i = 0; i < 5; ++i)
+            strip.tapAt (1000.0 + 750.0 * i);
+        check (juce::exactlyEqual (engine.tempoBpm.load(), 80.0f) && strip.number.getText() == "80", "tapping sets the tempo");
+        for (int i = 0; i < 5; ++i)
+            strip.tapAt (20000.0 + 1000.0 * i);
+        check (juce::exactlyEqual (engine.tempoBpm.load(), 60.0f), "also a slower one");
+        window.keyPressed (juce::KeyPress ('+', {}, '+'));
+        strip.number.setText ("72.5", juce::sendNotificationSync);
+        check (std::abs (engine.tempoBpm.load() - 72.5f) < 0.01f, "it can be typed");
+        strip.number.setText ("999", juce::sendNotificationSync);
+        check (juce::exactlyEqual (engine.tempoBpm.load(), 240.0f) && strip.number.getText() == "240", "within reason");
+        engine.tempoBpm = 120.0f;
+        strip.sync();
+
+        auto& time = *window.pedal (Unit::delay).knobs[0];
+        time.syncButton->onClick();
+        check (! engine.delayTiming.synced.load(), "a knob is free to begin with");
+        time.syncButton->setToggleState (true, juce::sendNotificationSync);
+        time.syncButton->onClick();
+        check (engine.delayTiming.synced.load() && time.slider.getTextFromValue (time.slider.getValue()) == "1/4", "480 ms follows 120 bpm as a quarter note");
+        time.slider.setValue (time.slider.getValueFromText ("1/8."), juce::sendNotificationSync);
+        check (std::abs (engine.delayTiming.seconds (engine.tempo()) - 0.375f) < 0.001f && juce::exactlyEqual (engine.delayMs.load(), 480.0f), "turning it picks another length");
+
+        strip.syncAll.onClick();
+        check (std::all_of (engine.timings.begin(), engine.timings.end(), [] (auto* t) { return t->synced.load(); }), "Sync all has everything follow");
+        check (window.pedal (Unit::superFreeze).knobs[0]->slider.getTextFromValue (window.pedal (Unit::superFreeze).knobs[0]->slider.getValue()).contains ("bars"), "in bars where that suits");
+
+        // Some layers for the picture
+        std::vector<float> in (24000), left (in), right (in);
+        for (size_t i = 0; i < in.size(); ++i)
+            in[i] = 0.2f * std::sin (0.03f * static_cast<float> (i));
+        engine.superHoldTiming.division = static_cast<float> (rack::twoBars);
+        window.pedal (Unit::freeze).footswitch->setToggleState (true, juce::sendNotification);
+        for (int i = 0; i < 9; ++i)
+        {
+            if (i % 2 == 0)
+                engine.triggerSuperFreeze();
+            engine.process (in.data(), left.data(), right.data(), static_cast<int> (in.size()));
+            window.refresh();
+        }
+        check (engine.superLayers.load() > 2, "layers pile up");
+        window.resized();
+        snapshot (window, "-tempo");
+        check (window.savePreset ("In time").isEmpty(), "a synced sound can be saved");
+        window.presets.load ("Doom");
+        check (! engine.delayTiming.synced.load() && juce::exactlyEqual (engine.tempoBpm.load(), 120.0f), "a preset brings its own sync, but not the tempo");
+        window.presets.load ("In time");
+        check (engine.delayTiming.synced.load() && juce::exactlyEqual (engine.delayTiming.division.load(), 4.0f), "and back again");
+        strip.syncAll.onClick();
+        check (! engine.delayTiming.synced.load() && juce::exactlyEqual (engine.delayMs.load(), 480.0f), "letting go of them all brings the old times back");
+    }
+    MainComponent window (settings, nullptr);
+    check (window.tempoStrip.number.getText() == "120", "the tempo is remembered");
+}
+
 /** Version 0.9.0 always had every pedal on the board. */
 void testBoardsFrom090()
 {
@@ -747,6 +812,7 @@ int main (int argc, char* argv[])
     testRearranging();
     testBuildingABoard();
     testBoardsFrom090();
+    testTempoStrip();
     testPresets();
     testPresetsFromBeforeSuperFreeze();
     testQuietInput();

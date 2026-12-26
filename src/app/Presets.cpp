@@ -119,7 +119,8 @@ void Presets::complete (Sound& sound) const
 
 bool Presets::belongs (const char* id) const
 {
-    return id != engine.inputTrimDb.id && id != engine.gateThresholdDb.id && id != engine.outputDb.id && id != engine.muted.id;
+    return id != engine.inputTrimDb.id && id != engine.gateThresholdDb.id && id != engine.outputDb.id && id != engine.muted.id
+        && id != engine.tempoBpm.id && id != engine.beatsPerBar.id;
 }
 
 juce::StringArray Presets::builtIn() const

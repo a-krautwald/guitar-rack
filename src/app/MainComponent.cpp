@@ -5,7 +5,7 @@ namespace
 using namespace look;
 using Unit = rack::Engine::Unit;
 const juce::Rectangle<int> inputStrip { 16, 64, 150, 772 }, outputStrip { 1434, 64, 150, 772 };
-const juce::Rectangle<int> tunerArea { 182, 56, 1236, 84 }, shelf { 182, 850, 1236, 46 };
+const juce::Rectangle<int> tunerArea { 182, 56, 400, 84 }, tempoArea { 594, 56, 824, 84 }, shelf { 182, 850, 1236, 46 };
 const juce::Rectangle<int> board { 173, 150, 1254, 694 };
 const juce::Rectangle<int> ampArea { 226, 424, 1148, 146 };
 constexpr int rowLeft = 214, rowWidth = 1172, pedalHeight = 252, pedalGap = 26; // the gaps show the cable between the pedals
@@ -99,33 +99,65 @@ juce::Label* RackLookAndFeel::createSliderTextBox (juce::Slider& slider)
 }
 
 //==============================================================================
+SyncButton::SyncButton (const juce::String& knobName, juce::Colour inkColour) : Button (knobName), ink (inkColour)
+{
+    setClickingTogglesState (true);
+    setTooltip ("Click to follow the tempo, and again to let go");
+}
+
+void SyncButton::paintButton (juce::Graphics& g, bool highlighted, bool)
+{
+    const auto on = getToggleState();
+    const auto font = look::label (15.5f);
+    constexpr auto noteWidth = 9.0f;
+    const auto r = getLocalBounds().toFloat();
+    const auto textWidth = juce::jmin (juce::GlyphArrangement::getStringWidth (font, getName()) + 1.0f, r.getWidth() - noteWidth - 4.0f);
+    const auto pill = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), textWidth + noteWidth + 8.0f), 17.0f);
+    if (on || highlighted || hasKeyboardFocus (true))
+    {
+        g.setColour (on ? amber : ink.withAlpha (0.22f));
+        g.fillRoundedRectangle (pill, 4.0f);
+    }
+    if (hasKeyboardFocus (true))
+    {
+        g.setColour (ink);
+        g.drawRoundedRectangle (pill.reduced (0.5f), 4.0f, 1.2f);
+    }
+
+    const auto content = pill.withSizeKeepingCentre (textWidth + noteWidth, 17.0f);
+    g.setColour (on ? look::ink : ink);
+    g.setFont (font);
+    g.drawFittedText (getName(), content.withWidth (textWidth).toNearestInt(), juce::Justification::centred, 1, 0.65f);
+
+    // A crotchet
+    g.setColour ((on ? look::ink : ink).withMultipliedAlpha (on || highlighted ? 1.0f : 0.6f));
+    const auto x = content.getRight() - 1.5f, y = content.getCentreY();
+    g.fillEllipse (x - 5.5f, y + 1.8f, 5.5f, 4.2f);
+    g.fillRect (x - 1.2f, y - 6.0f, 1.2f, 9.6f);
+}
+
 Knob::Knob (rack::Parameter& p, juce::Colour inkColour, Finish::Knob kind) : parameter (p)
 {
     slider.getProperties().set (knobKind, static_cast<int> (kind));
-    const juce::String unit (p.unit);
-    const auto whole = unit == " dB" || unit == " ms" || ! p.choices.empty();
     slider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     slider.setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
     slider.setColour (juce::Slider::textBoxTextColourId, inkColour);
     slider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 80, 18);
-    slider.setRange (p.min, p.max, whole ? 1.0 : 0.1);
-    slider.setNumDecimalPlacesToDisplay (whole ? 0 : 1);
-    slider.setTextValueSuffix (p.unit);
-    if (! p.choices.empty())
-    {
-        slider.textFromValueFunction = [&p] (double v) { return juce::String (p.choices[static_cast<size_t> (juce::roundToInt (v))]); };
-        slider.valueFromTextFunction = [&p] (const juce::String& typed)
-        {
-            for (size_t i = 0; i < p.choices.size(); ++i)
-                if (juce::String (p.choices[i]).startsWithIgnoreCase (typed.trim()))
-                    return static_cast<double> (i);
-            return static_cast<double> (p.load());
-        };
-        slider.updateText();
-    }
-    slider.setDoubleClickReturnValue (true, p.defaultValue);
     slider.setTitle (p.name);
-    slider.onValueChange = [this] { parameter = static_cast<float> (slider.getValue()); };
+    addAndMakeVisible (slider);
+
+    if (p.timing != nullptr)
+    {
+        syncButton = std::make_unique<SyncButton> (p.name, inkColour);
+        syncButton->onClick = [this]
+        {
+            parameter.timing->follow (syncButton->getToggleState(), tempo ? tempo() : rack::Tempo());
+            sync();
+        };
+        addAndMakeVisible (*syncButton);
+        sync();
+        return;
+    }
     sync();
 
     label.setText (p.name, juce::dontSendNotification);
@@ -134,15 +166,55 @@ Knob::Knob (rack::Parameter& p, juce::Colour inkColour, Finish::Knob kind) : par
     label.setJustificationType (juce::Justification::centred);
     label.setMinimumHorizontalScale (0.65f);
     label.setBorderSize ({});
-
-    addAndMakeVisible (slider);
     addAndMakeVisible (label);
+}
+
+void Knob::turn (rack::Parameter& p)
+{
+    if (std::exchange (turned, &p) == &p)
+        return;
+
+    slider.onValueChange = nullptr; // the old one stays as it is
+    const juce::String unit (p.unit);
+    const auto whole = unit == " dB" || unit == " ms" || ! p.choices.empty();
+    slider.textFromValueFunction = nullptr;
+    slider.valueFromTextFunction = nullptr;
+    slider.setRange (p.min, p.max, whole ? 1.0 : 0.1);
+    slider.setNumDecimalPlacesToDisplay (whole ? 0 : 1);
+    slider.setTextValueSuffix (p.unit);
+    if (! p.choices.empty())
+    {
+        slider.textFromValueFunction = [&p] (double v) { return juce::String (p.choices[static_cast<size_t> (juce::roundToInt (v))]); };
+        slider.valueFromTextFunction = [&p] (const juce::String& typed)
+        {
+            for (const auto exact : { true, false })
+                for (size_t i = 0; i < p.choices.size(); ++i)
+                    if (const juce::String choice (p.choices[i]); exact ? choice.equalsIgnoreCase (typed.trim()) : choice.startsWithIgnoreCase (typed.trim()))
+                        return static_cast<double> (i);
+            return static_cast<double> (p.load());
+        };
+    }
+    slider.setDoubleClickReturnValue (true, p.defaultValue);
+    slider.onValueChange = [this] { *turned = static_cast<float> (slider.getValue()); };
+}
+
+void Knob::sync()
+{
+    const auto synced = parameter.timing != nullptr && parameter.timing->synced.load();
+    turn (synced ? parameter.timing->division : parameter);
+    slider.setValue (turned->load(), juce::dontSendNotification);
+    slider.updateText();
+    if (syncButton != nullptr)
+        syncButton->setToggleState (synced, juce::dontSendNotification);
 }
 
 void Knob::resized()
 {
     auto r = getLocalBounds();
-    label.setBounds (r.removeFromTop (18));
+    const auto name = r.removeFromTop (18);
+    label.setBounds (name);
+    if (syncButton != nullptr)
+        syncButton->setBounds (name);
     slider.setBounds (r);
 }
 
@@ -616,7 +688,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     status.setJustificationType (juce::Justification::centredRight);
 
     for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &audioSettings, &fullScreen, &record, &openRecordings, &inputChoice, &outputChoice, &inputMeter,
-                                                             &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &ampPanel, &presetChoice, &savePresetButton })
+                                                             &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &tempoStrip, &ampPanel, &presetChoice, &savePresetButton })
         addAndMakeVisible (c);
     for (auto* p : pedals)
     {
@@ -635,6 +707,14 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
         item.onDrag = [this, &p] (juce::Point<int> mouse) { drag (p, mouse - juce::Point<int> (p.getWidth() / 2, pedalHeight / 2)); };
         item.onDrop = [this] { drop(); };
     }
+    for (auto* p : pedals)
+        for (auto& k : p->knobs)
+            k->tempo = [this] { return engine.tempo(); };
+    tempoStrip.onSyncChanged = [this]
+    {
+        for (auto* p : pedals)
+            p->sync();
+    };
     animator.addChangeListener (this);
     presetChoice.setTitle ("Preset");
     presetChoice.onChange = [this] { presetChosen(); };
@@ -854,6 +934,7 @@ void MainComponent::resized()
     outputMeter.setBounds (out.reduced (46, 12));
 
     tunerPedal.setBounds (tunerArea);
+    tempoStrip.setBounds (tempoArea);
     ampPanel.setBounds (ampArea);
     const auto grille = ampPanel.grille() + ampPanel.getPosition();
     steam.setBounds (grille.expanded (50, 0).withTop (0));
@@ -1216,6 +1297,10 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         case 'v': return step (reverbPedal);
         case 't': return toggle (tunerPedal.footswitch);
         case 'g': return step (gatePedal);
+        case 'b': tempoStrip.tapAt (juce::Time::getMillisecondCounterHiRes()); return true;
+        case '+':
+        case '=': tempoStrip.changeTempo (1.0f); return true;
+        case '-': tempoStrip.changeTempo (-1.0f); return true;
         case 'm': return toggle (mute);
         case 'r': toggleRecording(); return true;
         default:  return false;
@@ -1324,6 +1409,7 @@ void MainComponent::refresh()
         const auto valve = juce::Random::getSystemRandom().nextInt (4) + 1;
         steam.puff (grille.withTrimmedTop (22.0f).withX (grille.getX() + spacing * static_cast<float> (valve)).withWidth (spacing), size);
     }
+    tempoStrip.show();
     steam.advance (1.0f / 30.0f);
     for (auto* p : pedals)
         p->remove.setVisible (dragged == nullptr && p->isMouseOver (true));
@@ -1790,6 +1876,7 @@ void MainComponent::loadSettings()
 
     inputTrim.sync();
     outputLevel.sync();
+    tempoStrip.sync();
     if (const auto saved = Presets::readBoard (settings.getValue ("board")))
         engine.setBoard (*saved);
     else

@@ -7,6 +7,7 @@
 /** Named sounds: every pedal's knobs and footswitch, the amp, and which pedals are on the board in which order.
 
     Levels that belong to the guitar and the room stay as they are: input trim, gate threshold, output level and mute.
+    So does the master tempo, which belongs to the song.
 */
 class Presets
 {

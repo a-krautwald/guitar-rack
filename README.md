@@ -2,7 +2,7 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
-Version 0.10.0 has these, in the order the signal usually passes through them:
+Version 0.11.0 has these, in the order the signal usually passes through them:
 
 | Pedal | What it does |
 | --- | --- |
@@ -31,6 +31,16 @@ Follow the red cable: from the guitar input along the upper row, back through th
 The amp always stays, but you can switch it off. A pedal that's bypassed is dimmed, and its light is off. Order matters: a reverb before the fuzz turns into a roaring wash, and after the amp it's a room. The octave, overdrive, fuzz and amp have a single input, so a stereo sound becomes mono when it passes through them.
 
 With the keyboard, tab to a pedal and use Ctrl and the arrow keys to move it, or Delete to take it off. Enter adds a pedal from the shelf.
+
+## Tempo
+
+The strip at the top has the master tempo. Drag the number up or down, double-click to type it, or tap it with **Tap** or the B key. The first tap starts a new bar, and so does a click on the beats.
+
+A knob that sets a time or a speed has a small note next to its name. Click the name and the knob follows the tempo, in beats and bars: 1/8. is a dotted eighth, and 1/8T a triplet. Click it again to go back to the time it had. **Sync all** does this for every pedal at once. It works for the delay's time, the modulation's speed, the reverb's decay, the gate's release, and how long the freeze pedals hold and fade. A synced tremolo is at its loudest on the beat.
+
+To the right are the sounds being held: how long the freeze has been on, and a bar for each super freeze layer with the time it has left. The slope is its fade.
+
+Presets remember which knobs follow the tempo, but leave the tempo itself alone.
 
 ## Presets
 
@@ -62,6 +72,8 @@ If something goes wrong with the soundcard, the details are in `%APPDATA%\Guitar
 | A | Add a layer to the freeze |
 | S, C | Super freeze: hold a new layer, let go of them all |
 | D, V | Delay, reverb |
+| B | Tap the tempo |
+| +, - | Faster, slower |
 | M | Mute |
 | R | Start or stop recording |
 | F11 | Switch between full screen and a window |

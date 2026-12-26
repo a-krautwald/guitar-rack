@@ -617,6 +617,106 @@ void testBoard()
         (i < 22050 ? before : after) = std::max (i < 22050 ? before : after, std::abs (y[i] - y[i - 1]));
     check (after < 1.3f * std::max (before, 0.0047f), "taking a pedal off doesn't click", after / before);
 }
+
+void testTempo()
+{
+    // Counting, and moving the count.
+    const auto engine = std::make_unique<rack::Engine>();
+    engine->tempoBpm = 60.0f;
+    engine->prepare (48000.0);
+    std::vector<float> silence (48000), y (silence);
+    const auto run = [&] (rack::Engine& e, std::vector<float>& x) { e.process (x.data(), y.data(), nullptr, static_cast<int> (x.size())); };
+    run (*engine, silence);
+    check (std::abs (engine->tempo().beat - 1.0) < 1.0e-3, "60 bpm is a beat a second", engine->tempo().beat);
+    engine->tempoBpm = 120.0f;
+    run (*engine, silence);
+    check (std::abs (engine->tempo().beat - 3.0) < 1.0e-3, "and 120 is two", engine->tempo().beat);
+    engine->setBeat (0.0);
+    run (*engine, silence);
+    check (std::abs (engine->tempo().beat - 2.0) < 1.0e-3, "it can start over", engine->tempo().beat);
+
+    // Every timing starts at the division nearest to its knob.
+    engine->delayMs = 380.0f;
+    engine->delayTiming.follow (true, engine->tempo());
+    check (std::abs (engine->delayTiming.seconds (engine->tempo()) - 0.375f) < 1.0e-4f, "380 ms at 120 bpm becomes a dotted eighth", engine->delayTiming.seconds (engine->tempo()));
+    engine->delayTiming.division = static_cast<float> (rack::half);
+    engine->delayTiming.follow (false, engine->tempo());
+    check (std::abs (engine->delayTiming.seconds (engine->tempo()) - 0.38f) < 1.0e-4f, "letting go brings back the knob's own time");
+    engine->delayTiming.follow (true, engine->tempo());
+    check (std::abs (engine->delayTiming.seconds (engine->tempo()) - 1.0f) < 1.0e-4f, "and syncing again the division that was picked");
+
+    // An echo lands on the beat, also at the slowest tempo with the longest division.
+    for (const auto& [bpm, division, expected] : { std::tuple { 90.0f, rack::quarter, 60.0 / 90.0 }, std::tuple { 30.0f, rack::half, 4.0 } })
+    {
+        const auto e = std::make_unique<rack::Engine>();
+        for (auto* s : e->switches)
+            *s = false;
+        e->delayOn = true;
+        e->delayMix = 5.0f;
+        e->outputDb = 0.0f;
+        e->tempoBpm = bpm;
+        e->delayTiming.division = static_cast<float> (division);
+        e->delayTiming.synced = true;
+        e->prepare (48000.0);
+        std::vector<float> x (48000 * 5);
+        y.assign (x.size(), 0.0f);
+        for (std::size_t i = 0; i < 480; ++i)
+            x[4800 + i] = 0.5f * std::sin (0.1f * static_cast<float> (i));
+        run (*e, x);
+        std::size_t loudest = 10000;
+        for (std::size_t i = 10000; i < y.size(); ++i)
+            if (std::abs (y[i]) > std::abs (y[loudest]))
+                loudest = i;
+        const auto arrived = (static_cast<double> (loudest) - 4800.0) / 48000.0;
+        check (std::abs (y[loudest]) > 0.1f && arrived > expected - 0.001 && arrived < expected + 0.012, "a synced echo arrives in time", arrived);
+    }
+
+    // A synced tremolo is loudest on the beat.
+    const auto e = std::make_unique<rack::Engine>();
+    for (auto* s : e->switches)
+        *s = false;
+    e->modulationOn = true;
+    e->modulationType = 2.0f;
+    e->modulationDepth = 10.0f;
+    e->outputDb = 0.0f;
+    e->tempoBpm = 100.0f;
+    e->modulationTiming.division = static_cast<float> (rack::quarter);
+    e->modulationTiming.synced = true;
+    e->prepare (48000.0);
+    auto x = sine (1000.0, 48000.0, 12.0, 0.5);
+    y.assign (x.size(), 0.0f);
+    run (*e, x);
+    const auto levelAt = [&] (double beat)
+    {
+        const auto centre = static_cast<std::size_t> (beat * 0.6 * 48000.0);
+        auto peak = 0.0f;
+        for (std::size_t i = centre - 240; i < centre + 240; ++i)
+            peak = std::max (peak, std::abs (y[i]));
+        return peak;
+    };
+    check (levelAt (15.0) > 0.45f && levelAt (18.0) > 0.45f && levelAt (18.5) < 0.05f, "a synced tremolo swells on the beat", levelAt (18.0));
+
+    // A layer that's held for two bars reports what it has left, and fades on time.
+    const auto s = std::make_unique<rack::Engine>();
+    s->tempoBpm = 120.0f;
+    s->superHoldTiming.division = static_cast<float> (rack::oneBar);
+    s->superFadeTiming.division = static_cast<float> (rack::oneBar);
+    s->superHoldTiming.synced = true;
+    s->superFadeTiming.synced = true;
+    s->prepare (48000.0);
+    x = sine (200.0, 48000.0, 1.0, 0.3);
+    run (*s, x);
+    s->triggerSuperFreeze();
+    run (*s, x);
+    auto& left = s->superLayersLeft[0];
+    check (left.hold.load() > 0.9f && left.hold.load() < 1.3f && std::abs (left.fade.load() - 2.0f) < 0.01f, "a held layer shows what it has left", left.hold.load());
+    run (*s, silence);
+    run (*s, silence);
+    check (left.hold.load() <= 0.0f && left.fade.load() > 0.9f && left.fade.load() < 1.3f, "then how long it fades", left.fade.load());
+    run (*s, silence);
+    run (*s, silence);
+    check (s->superLayers.load() == 0 && left.fade.load() <= 0.0f, "and is gone after two bars");
+}
 } // namespace
 
 int main()
@@ -632,6 +732,7 @@ int main()
     testSuperFreeze();
     testOrder();
     testBoard();
+    testTempo();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;
 }
