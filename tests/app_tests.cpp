@@ -381,6 +381,16 @@ void testRecording()
     check (std::abs (dryPeak - 0.2f) < 0.001f, "the dry file has the guitar alone");
 }
 
+void snapshot (MainComponent& window, const juce::String& suffix)
+{
+    if (snapshotFile == juce::File())
+        return;
+    const auto file = snapshotFile.getSiblingFile (snapshotFile.getFileNameWithoutExtension() + suffix + ".png");
+    file.deleteFile();
+    juce::FileOutputStream stream (file);
+    juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds()), stream);
+}
+
 void testSettingsAreKept()
 {
     juce::TemporaryFile file;
@@ -395,16 +405,21 @@ void testSettingsAreKept()
     check (std::abs (window.engine.fuzzTone.load() - 8.5f) < 0.01f && window.engine.octaveOn.load() && ! window.engine.cabinetOn.load(),
            "knobs and pedals are remembered");
     check (window.keyPressed (juce::KeyPress ('3', {}, '3')) && ! window.engine.octaveOn.load(), "number keys work the pedals");
-}
 
-void snapshot (MainComponent& window, const juce::String& suffix)
-{
-    if (snapshotFile == juce::File())
-        return;
-    const auto file = snapshotFile.getSiblingFile (snapshotFile.getFileNameWithoutExtension() + suffix + ".png");
-    file.deleteFile();
-    juce::FileOutputStream stream (file);
-    juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds()), stream);
+    // The freeze's second footswitch, by key.
+    std::vector<float> in (48000), left (in), right (in);
+    for (size_t i = 0; i < in.size(); ++i)
+        in[i] = 0.2f * std::sin (0.03f * static_cast<float> (i));
+    const auto play = [&] { window.engine.process (in.data(), left.data(), right.data(), static_cast<int> (in.size())); window.refresh(); };
+    window.prepare (48000.0);
+    play();
+    const auto add = [&] { return window.keyPressed (juce::KeyPress ('a', {}, 'a')); };
+    check (add() && window.engine.freezeOn.load(), "Add starts a freeze when there is none");
+    play();
+    add();
+    play();
+    check (window.engine.freezeLayers.load() == 2, "and layers onto it after that");
+    snapshot (window, "-freeze");
 }
 
 void testRearranging()

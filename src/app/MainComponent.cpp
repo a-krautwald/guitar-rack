@@ -34,6 +34,20 @@ void drawEnclosure (juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour
         g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (corner));
     }
 }
+
+void drawStomp (juce::Graphics& g, juce::Rectangle<float> r, const juce::Component& button, bool highlighted, bool down)
+{
+    const auto size = juce::jmin (r.getWidth(), r.getHeight()) - 4.0f;
+    const auto cap = juce::Rectangle<float> (size, size).withCentre (r.getCentre());
+    g.setColour (juce::Colour (0xff4c4a4d));
+    g.fillEllipse (cap);
+    const auto top = cap.reduced (down ? 9.0f : 7.0f);
+    g.setGradientFill ({ juce::Colour (highlighted ? 0xfff2f0ec : 0xffdcd9d3), top.getTopLeft(),
+                         juce::Colour (0xff838086), top.getBottomRight(), false });
+    g.fillEllipse (top);
+    g.setColour (button.hasKeyboardFocus (true) ? amber : juce::Colours::black.withAlpha (0.6f));
+    g.drawEllipse (cap, 1.5f);
+}
 } // namespace
 
 //==============================================================================
@@ -157,16 +171,22 @@ void Footswitch::paintButton (juce::Graphics& g, bool highlighted, bool down)
     g.setColour (getToggleState() ? red : juce::Colour (0xff3a1512));
     g.fillEllipse (light);
 
-    const auto size = juce::jmin (r.getWidth(), r.getHeight()) - 4.0f;
-    const auto cap = juce::Rectangle<float> (size, size).withCentre (r.getCentre());
-    g.setColour (juce::Colour (0xff4c4a4d));
-    g.fillEllipse (cap);
-    const auto top = cap.reduced (down ? 9.0f : 7.0f);
-    g.setGradientFill ({ juce::Colour (highlighted ? 0xfff2f0ec : 0xffdcd9d3), top.getTopLeft(),
-                         juce::Colour (0xff838086), top.getBottomRight(), false });
-    g.fillEllipse (top);
-    g.setColour (hasKeyboardFocus (true) ? amber : juce::Colours::black.withAlpha (0.6f));
-    g.drawEllipse (cap, 1.5f);
+    drawStomp (g, r, *this, highlighted, down);
+}
+
+StompButton::StompButton (const juce::String& name, const juce::String& tooltip, juce::Colour inkColour) : Button (name), ink (inkColour)
+{
+    setTooltip (tooltip);
+    setTriggeredOnMouseDown (true); // a foot expects it to happen at once
+}
+
+void StompButton::paintButton (juce::Graphics& g, bool highlighted, bool down)
+{
+    auto r = getLocalBounds().toFloat();
+    g.setColour (ink);
+    g.setFont (font (14.0f, true));
+    g.drawText (getName(), r.removeFromTop (18.0f), juce::Justification::centred);
+    drawStomp (g, r, *this, highlighted, down);
 }
 
 //==============================================================================
@@ -327,6 +347,16 @@ void Pedal::setCaption (const juce::String& newCaption)
         repaint();
 }
 
+StompButton& Pedal::addStomp (const juce::String& name, const juce::String& tooltip)
+{
+    stomp = std::make_unique<StompButton> (name, tooltip, ink);
+    stomp->setMouseCursor (juce::MouseCursor::NormalCursor);
+    addAndMakeVisible (*stomp);
+    return *stomp;
+}
+
+float Pedal::widthNeeded() const { return static_cast<float> (knobs.size()) + (stomp != nullptr ? 2.0f : 1.5f); }
+
 void Pedal::sync()
 {
     for (auto& k : knobs)
@@ -350,7 +380,14 @@ void Pedal::resized()
     const auto width = juce::jmin (90, (getWidth() - 12) / count);
     for (int i = 0; i < count; ++i)
         knobs[static_cast<size_t> (i)]->setBounds (getWidth() / 2 - count * width / 2 + i * width, 20, width, 100);
-    footswitch.setBounds ((getWidth() - 74) / 2, getHeight() - 98, 74, 90);
+    if (stomp == nullptr)
+    {
+        footswitch.setBounds ((getWidth() - 74) / 2, getHeight() - 98, 74, 90);
+        return;
+    }
+    const auto size = juce::jmin (74, (getWidth() - 12) / 2), gap = juce::jmin (24, getWidth() - 12 - 2 * size);
+    footswitch.setBounds ((getWidth() - gap) / 2 - size, getHeight() - 98, size, 90);
+    stomp->setBounds ((getWidth() + gap) / 2, getHeight() - 98, size, 90);
 }
 
 //==============================================================================
@@ -484,7 +521,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     presetChoice.onChange = [this] { presetChosen(); };
     savePresetButton.setTooltip ("Keep this sound as a preset of your own");
     savePresetButton.onClick = [this] { askForPresetName(); };
-    freezePedal.setCaption ("Holding");
+    freezePedal.addStomp ("Add", "Add what you're playing to the frozen sound (A)").onClick = [this] { addToFreeze(); };
     gatePedal.knobs[0]->slider.setTooltip ("Turn up until the hum stops when you're not playing");
     addChildComponent (noticeAction);
     addChildComponent (quit);
@@ -652,17 +689,16 @@ void MainComponent::layOutPedals (bool animate)
     for (size_t row = 0; row < rows.size(); ++row)
     {
         // Pedals with more knobs are wider, and a crowded row squeezes them all.
-        const auto weight = [] (const Pedal* p) { return static_cast<float> (p->knobs.size()) + 1.5f; };
         auto total = 0.0f;
         for (const auto* p : rows[row])
-            total += weight (p);
+            total += p->widthNeeded();
         const auto space = static_cast<float> (boardWidth - pedalGap * (static_cast<int> (rows[row].size()) - 1));
         const auto unitWidth = juce::jmin (space / total, 80.0f);
 
         auto x = static_cast<float> (boardLeft) + 0.5f * (space - unitWidth * total);
         for (auto* p : rows[row])
         {
-            const auto width = unitWidth * weight (p);
+            const auto width = unitWidth * p->widthNeeded();
             const auto bounds = juce::Rectangle<int>::leftTopRightBottom (juce::roundToInt (x), rowTops[row],
                                                                            juce::roundToInt (x + width), rowTops[row] + pedalHeight);
             x += width + static_cast<float> (pedalGap);
@@ -875,6 +911,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         case '8': return toggle (modulationPedal.footswitch);
         case ' ':
         case 'f': return toggle (freezePedal.footswitch);
+        case 'a': addToFreeze(); return true;
         case 'd': return toggle (delayPedal.footswitch);
         case 'v': return toggle (reverbPedal.footswitch);
         case 't': return toggle (tunerPedal.footswitch);
@@ -883,6 +920,15 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         case 'r': toggleRecording(); return true;
         default:  return false;
     }
+}
+
+/** With nothing frozen yet, this freezes the first layer. */
+void MainComponent::addToFreeze()
+{
+    if (engine.freezeOn.load())
+        engine.addToFreeze();
+    else
+        freezePedal.footswitch.setToggleState (true, juce::sendNotification);
 }
 
 void MainComponent::setFullScreen (bool nowFullScreen)
@@ -950,6 +996,8 @@ void MainComponent::refresh()
     }
 
     tunerPedal.show (received && tunerSampleRate > 0.0 ? tuner.analyse() : std::nullopt);
+    const auto layers = engine.freezeLayers.load();
+    freezePedal.setCaption (layers > 1 ? "Holding " + juce::String (layers) + " layers" : "Holding");
     gatePedal.setCaption (engine.gateOpen ? "Open" : "Closed");
     const auto inputPeak = engine.takeInputPeak();
     inputMeter.update (inputPeak);

@@ -316,6 +316,45 @@ void testSpace()
     check (quietest > 0.5f * played && loudest < 1.6f * played, "freeze holds a note evenly", quietest / played);
     const auto held = through (*engine, silence, right);
     check (levelAt (held, 220.0, 44100.0) > 20.0 * levelAt (held, 330.0, 44100.0), "at the right pitch");
+
+    // Layering a fifth on top must not disturb what's there, or falter.
+    const auto fifth = sine (330.0, 44100.0, 1.0, 0.2);
+    // Random phases make one long measurement cancel itself out, so average many short ones.
+    const auto partial = [] (const std::vector<float>& y, double hz)
+    {
+        auto sum = 0.0;
+        auto count = 0;
+        for (auto i = y.begin(); y.end() - i >= 4410; i += 4410, ++count)
+            sum += std::pow (levelAt ({ i, i + 4410 }, hz, 44100.0), 2.0);
+        return std::sqrt (sum / count);
+    };
+    const auto before = partial (held, 220.0);
+    engine->addToFreeze();
+    through (*engine, silence, right); // nothing was playing
+    check (engine->freezeLayers.load() == 1, "silence isn't counted as a layer");
+    through (*engine, fifth, right);
+    engine->addToFreeze();
+    std::vector<float> joined;
+    for (int second = 0; second < 6; ++second)
+        for (auto y : through (*engine, silence, right))
+            joined.push_back (y);
+    const std::vector<float> settled (joined.begin() + 44100, joined.end());
+    const auto lower = partial (settled, 220.0), upper = partial (settled, 330.0);
+    check (engine->freezeLayers.load() == 2, "layers are counted");
+    check (upper > 0.6 * before && upper < 1.6 * before && lower > 0.6 * before && lower < 1.6 * before, "a layer joins the held sound", upper / before);
+    auto weakest = 1.0f;
+    for (std::size_t i = 0; i + 8820 <= joined.size(); i += 2205)
+        weakest = std::min (weakest, rms ({ joined.begin() + static_cast<std::ptrdiff_t> (i), joined.begin() + static_cast<std::ptrdiff_t> (i) + 8820 }));
+    check (weakest > 0.3f * played, "without a gap", weakest / played);
+    for (int layer = 0; layer < 20; ++layer)
+    {
+        through (*engine, fifth, right);
+        engine->addToFreeze();
+    }
+    through (*engine, silence, right);
+    const auto stacked = rms (through (*engine, silence, right));
+    check (stacked > 1.2f * played && stacked < 2.8f * played, "many layers don't get out of hand", stacked / played);
+
     engine->freezeOn = false;
     through (*engine, silence, right);
     through (*engine, silence, right);

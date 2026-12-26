@@ -95,6 +95,10 @@ public:
         &modulationOn, &delayOn, &reverbOn, &muted };
 
     std::atomic<bool> gateOpen { false };
+
+    /** Layers the sound of the moment on top of what the freeze pedal holds. */
+    void addToFreeze() { addRequested = true; }
+    std::atomic<int> freezeLayers { 0 };
     SampleFifo<32768> tunerFeed;
 
     /** The sound dips for a moment while the order changes. Every unit must be in it once, or it's ignored. */
@@ -334,7 +338,10 @@ private:
                 freeze.reset();
             freeze.capture();
         }
+        if (addRequested.exchange (false) && hold && frozen)
+            freeze.add();
         frozen = hold;
+        freezeLayers = hold ? freeze.layers() : 0;
         freezeStep = 1.0f / (std::max (0.05f, freezeFade.load()) * rate);
     }
 
@@ -552,6 +559,7 @@ private:
     bool rearranging = false;
     float arrangeGain = 1.0f;
     std::array<Glide, 26> glides;
+    std::atomic<bool> addRequested { false };
     bool frozen = false;
     float rate = 44100.0f, freezeLevel = 0.0f, freezeGain = 1.0f, freezeStep = 0.0f, delayWet = 0.0f, reverbWet = 0.0f;
     float smoothing = 0.0f, fadeStep = 0.0f, trim = 0.0f, output = 0.0f;

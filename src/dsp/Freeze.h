@@ -4,6 +4,7 @@
 
 #include <complex>
 #include <cstdint>
+#include <utility>
 
 namespace rack
 {
@@ -12,6 +13,8 @@ namespace rack
     It takes the spectrum of the last third of a second and keeps resynthesising it with
     random phases, so it hums on evenly instead of looping. The work is spread out over many
     samples, since doing it at once would take longer than a small audio buffer lasts.
+
+    More sounds can be layered on top, each held just the same.
 */
 class Freeze
 {
@@ -34,6 +37,7 @@ public:
         for (std::size_t i = 1; i < size; ++i)
             reversed[i] = (reversed[i / 2] / 2) | ((i & 1) != 0 ? size / 2 : 0);
         magnitudes.assign (size / 2 + 1, 0.0f);
+        layer = magnitudes;
         output.assign (size, {});
         lowestBin = static_cast<std::size_t> (30.0 * static_cast<double> (size) / rate) + 1;
         reset();
@@ -44,7 +48,8 @@ public:
         std::fill (output.begin(), output.end(), Stereo {});
         position = untilGrain = 0;
         task = Task::nothing;
-        grainReady = false;
+        capturing = waiting = grainReady = false;
+        numLayers = 0;
     }
 
     /** Always call this, so that there's something to freeze. */
@@ -57,14 +62,25 @@ public:
     /** Takes the current sound. It starts to be heard within a tenth of a second. */
     void capture()
     {
-        std::copy (history.begin() + static_cast<std::ptrdiff_t> (written), history.end(), snapshot.begin());
-        std::copy (history.begin(), history.begin() + static_cast<std::ptrdiff_t> (written),
-                   snapshot.begin() + static_cast<std::ptrdiff_t> (size - written));
-        power = 0.0f;
+        takeSnapshot();
+        std::fill (magnitudes.begin(), magnitudes.end(), 0.0f);
+        numLayers = 0;
+        loudestLayer = 0.0f;
+        waiting = grainReady = false;
         capturing = true;
-        grainReady = false;
         begin (Task::load);
     }
+
+    /** Puts the current sound on top of what's held. A second one within about 0.2 seconds is ignored. */
+    void add()
+    {
+        if (capturing || waiting)
+            return;
+        takeSnapshot();
+        waiting = true; // until there's time for it between two grains, so that the held sound doesn't falter
+    }
+
+    int layers() const { return numLayers; }
 
     Stereo process()
     {
@@ -86,7 +102,8 @@ public:
             }
             grainReady = false;
             untilGrain = size / 4;
-            begin (Task::spectrum);
+            capturing = std::exchange (waiting, false);
+            begin (capturing ? Task::load : Task::spectrum);
         }
 
         const auto out = output[position];
@@ -96,6 +113,14 @@ public:
     }
 
 private:
+    void takeSnapshot()
+    {
+        std::copy (history.begin() + static_cast<std::ptrdiff_t> (written), history.end(), snapshot.begin());
+        std::copy (history.begin(), history.begin() + static_cast<std::ptrdiff_t> (written),
+                   snapshot.begin() + static_cast<std::ptrdiff_t> (size - written));
+        power = 0.0f;
+    }
+
     enum class Task { nothing, load, spectrum, shuffle, butterflies, measure };
 
     void begin (Task t)
@@ -162,7 +187,7 @@ private:
             }
 
             case Task::measure:
-                magnitudes[i] = i < lowestBin ? 0.0f : std::sqrt (work[i].real() * work[i].real() + work[i].imag() * work[i].imag());
+                layer[i] = i < lowestBin ? 0.0f : std::sqrt (work[i].real() * work[i].real() + work[i].imag() * work[i].imag());
                 break;
 
             case Task::nothing:
@@ -203,11 +228,25 @@ private:
             {
                 // Match the loudness of what was played. Four overlapping windows add up to 1.5 in power.
                 float total = 0.0f;
-                for (auto m : magnitudes)
+                for (auto m : layer)
                     total += m * m;
                 const auto wanted = std::sqrt (power / static_cast<float> (size)), made = std::sqrt (2.0f * total * 1.5f);
-                for (auto& m : magnitudes)
-                    m *= made > 0.0f ? wanted / made : 0.0f;
+                const auto scale = made > 0.0f ? wanted / made : 0.0f;
+                loudestLayer = std::max (loudestLayer, total * scale * scale);
+
+                float sum = 0.0f;
+                for (std::size_t i = 0; i < magnitudes.size(); ++i)
+                {
+                    magnitudes[i] = std::sqrt (magnitudes[i] * magnitudes[i] + scale * scale * layer[i] * layer[i]);
+                    sum += magnitudes[i] * magnitudes[i];
+                }
+
+                // However many there are, they never get more than 6 dB louder than the loudest one alone.
+                if (sum > 4.0f * loudestLayer)
+                    for (auto& m : magnitudes)
+                        m *= std::sqrt (4.0f * loudestLayer / sum);
+                if (wanted > 1.0e-4f) // silence isn't a layer
+                    ++numLayers;
                 capturing = false;
                 begin (Task::spectrum);
                 break;
@@ -228,10 +267,11 @@ private:
     std::size_t index = 0, half = 1;
     int pause = 0;
     Task task = Task::nothing;
-    bool capturing = false, grainReady = false;
-    float power = 0.0f;
+    bool capturing = false, waiting = false, grainReady = false;
+    int numLayers = 0;
+    float power = 0.0f, loudestLayer = 0.0f;
     std::vector<std::size_t> reversed;
-    std::vector<float> history { 0.0f, 0.0f }, window, magnitudes, snapshot;
+    std::vector<float> history { 0.0f, 0.0f }, window, magnitudes, layer, snapshot;
     std::vector<std::complex<float>> twiddles, work;
     std::vector<Stereo> output;
     std::uint32_t random = 1;

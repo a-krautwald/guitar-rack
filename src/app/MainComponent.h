@@ -44,6 +44,17 @@ private:
     rack::Switch& parameter;
 };
 
+/** A footswitch that does something each time it's pressed, with its name where the light would be. */
+class StompButton final : public juce::Button
+{
+public:
+    StompButton (const juce::String& name, const juce::String& tooltip, juce::Colour ink);
+    void paintButton (juce::Graphics&, bool highlighted, bool down) override;
+
+private:
+    juce::Colour ink;
+};
+
 class LevelMeter final : public juce::Component
 {
 public:
@@ -83,6 +94,9 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void setCaption (const juce::String&);
+    /** Gives the pedal a second footswitch. */
+    StompButton& addStomp (const juce::String& name, const juce::String& tooltip);
+    float widthNeeded() const;
     void sync();
 
     const rack::Engine::Unit unit;
@@ -93,6 +107,7 @@ public:
     std::function<void()> onDrop;
 
 private:
+    std::unique_ptr<StompButton> stomp;
     juce::Point<int> grabbedAt;
     bool dragging = false;
     juce::Colour body, ink;
@@ -199,6 +214,7 @@ private:
     void drag (Pedal&, juce::Point<int> topLeft);
     void drop();
     bool nudge (juce::KeyPress);
+    void addToFreeze();
     void loadSettings();
     void saveSettings();
 
