@@ -2,7 +2,7 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
-Version 0.1.0 passes a clean guitar through, with a tuner and a noise gate. Planned next: octave, overdrive, fuzz and sustain with a basic amp and speaker, then long reverb, delay, modulation and freeze, then a board you can rearrange with presets.
+Version 0.1.1 passes a clean guitar through, with a tuner and a noise gate. Planned next: octave, overdrive, fuzz and sustain with a basic amp and speaker, then long reverb, delay, modulation and freeze, then a board you can rearrange with presets.
 
 ## Setting up
 
@@ -13,6 +13,8 @@ These steps are for a Steinberg UR22C. Other soundcards with an ASIO driver work
 3. Turn the MIX knob fully to DAW. Otherwise you hear the dry guitar on top of the processed one.
 4. Turn your headphones or speakers down, then start Guitar Rack.
 5. Play hard and raise input gain 2 until the input meter sits in the amber without the red light coming on.
+
+The app uses the soundcard's own ASIO driver when it finds one, because Windows audio adds delay. The line at the bottom shows which is in use. If you hear nothing, check for a message at the top of the window: the app starts muted when it has to use Windows audio, in case that's a microphone next to speakers.
 
 If there's a noticeable delay, open **Audio settings** and choose a smaller buffer. 128 samples is a good start. Go back up if you hear crackling.
 
@@ -40,6 +42,8 @@ cmake -S . -B build-dsp -DGUITAR_RACK_BUILD_APP=OFF
 cmake --build build-dsp
 ctest --test-dir build-dsp
 ```
+
+`app_tests` runs the real window against simulated soundcards.
 
 ## Licence
 

@@ -288,8 +288,9 @@ void GatePedal::resized()
 }
 
 //==============================================================================
-MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, bool openAudio)
+MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_ptr<juce::AudioDeviceManager> manager)
     : settings (settingsToUse),
+      devices (std::move (manager)),
       inputTrim ("Trim", " dB", -12.0, 24.0, 0.0, text),
       outputLevel ("Level", " dB", -60.0, 12.0, -12.0, text)
 {
@@ -301,13 +302,29 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, bool openAudi
     status.setFont (font (14.0f));
     status.setColour (juce::Label::textColourId, dim);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &audioSettings, &inputChoice, &inputMeter,
+    for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &audioSettings, &inputChoice, &outputChoice, &inputMeter,
                                                              &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &gatePedal })
         addAndMakeVisible (c);
-    addChildComponent (reconnect);
+    addChildComponent (noticeAction);
+
+    notice.setFont (font (14.0f));
+    notice.setColour (juce::Label::textColourId, amber);
+    notice.setJustificationType (juce::Justification::centredRight);
 
     audioSettings.onClick = [this] { showAudioSettings(); };
-    reconnect.onClick = [this] { openSoundcard(); };
+    noticeAction.onClick = [this]
+    {
+        switch (shownNotice)
+        {
+            case Notice::noSoundcard: openSoundcard(); break;
+            case Notice::slowDriver:  switchToSoundcardDriver(); break;
+            case Notice::muted:       mute.setToggleState (false, juce::sendNotification); break;
+            case Notice::none:        break;
+        }
+    };
+    outputChoice.setTitle ("Output");
+    outputChoice.setTextWhenNothingSelected ("No output");
+    outputChoice.onChange = [this] { chooseOutput(); };
     inputChoice.setTitle ("Guitar input");
     inputChoice.onChange = [this]
     {
@@ -333,13 +350,12 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, bool openAudi
     loadSettings();
     setSize (960, 540);
 
-    if (openAudio)
+    if (devices != nullptr)
     {
         openSoundcard();
-        devices.addAudioCallback (this);
-        devices.addChangeListener (this);
+        devices->addAudioCallback (this);
+        devices->addChangeListener (this);
     }
-    updateDeviceInfo();
     startTimerHz (30);
 }
 
@@ -347,8 +363,11 @@ MainComponent::~MainComponent()
 {
     stopTimer();
     settingsWindow.deleteAndZero(); // it refers to the device manager
-    devices.removeChangeListener (this);
-    devices.removeAudioCallback (this);
+    if (devices != nullptr)
+    {
+        devices->removeChangeListener (this);
+        devices->removeAudioCallback (this);
+    }
     saveSettings();
     setLookAndFeel (nullptr);
 }
@@ -374,7 +393,8 @@ void MainComponent::resized()
 {
     title.setBounds (12, 14, 300, 32);
     audioSettings.setBounds (getWidth() - 146, 16, 130, 28);
-    reconnect.setBounds (getWidth() - 266, 16, 110, 28);
+    noticeAction.setBounds (getWidth() - 286, 16, 130, 28);
+    notice.setBounds (180, 12, getWidth() - 180 - 294, 36);
     status.setBounds (12, getHeight() - 38, getWidth() - 24, 28);
 
     auto in = juce::Rectangle<int> (16, 60, 150, 432).reduced (14, 0).withTrimmedTop (38).withTrimmedBottom (14);
@@ -383,6 +403,8 @@ void MainComponent::resized()
     inputMeter.setBounds (in.reduced (46, 12));
 
     auto out = juce::Rectangle<int> (getWidth() - 166, 60, 150, 432).reduced (14, 0).withTrimmedTop (38).withTrimmedBottom (14);
+    outputChoice.setBounds (out.removeFromTop (28));
+    out.removeFromTop (8);
     mute.setBounds (out.removeFromTop (28));
     outputLevel.setBounds (out.removeFromBottom (134));
     outputMeter.setBounds (out.reduced (46, 12));
@@ -433,6 +455,12 @@ void MainComponent::refresh()
     gatePedal.setOpen (engine.gateOpen);
     inputMeter.update (engine.takeInputPeak());
     outputMeter.update (engine.takeOutputPeak());
+
+    if (devices != nullptr && devices->getCurrentAudioDevice() != nullptr && settingsWindow == nullptr
+        && watchdog.shouldRestart (1.0 / 30.0, rate))
+        restartSoundcard();
+
+    updateNotice();
 }
 
 void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
@@ -445,6 +473,7 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* in, in
 {
     const juce::ScopedNoDenormals noDenormals;
     const auto index = juce::jmin (inputIndex.load(), numIn - 1);
+    watchdog.blockArrived (index >= 0 ? in[index] : nullptr, numSamples);
     engine.process (index >= 0 ? in[index] : nullptr, numOut > 0 ? out[0] : nullptr, numOut > 1 ? out[1] : nullptr, numSamples);
 
     for (int c = 2; c < numOut; ++c)
@@ -455,31 +484,34 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* in, in
 //==============================================================================
 void MainComponent::openSoundcard()
 {
-    for (auto* type : devices.getAvailableDeviceTypes())
+    for (auto* type : devices->getAvailableDeviceTypes())
         type->scanForDevices();
 
     if (const auto saved = settings.getXmlValue ("soundcard"))
     {
         // No fallback: quietly switching to a laptop's own microphone and speakers would howl.
-        devices.initialise (2, 2, saved.get(), false);
+        devices->initialise (2, 2, saved.get(), false);
     }
-    else if (! chooseBestSoundcard())
+    else
     {
-        devices.initialiseWithDefaultDevices (2, 2);
-        mute.setToggleState (true, juce::sendNotification);
+        const auto driver = findSoundcardDriver();
+        if (driver.isEmpty() || ! openSoundcardDriver (driver))
+            openWindowsAudio();
     }
+
+    watchdog.restarted();
     updateDeviceInfo();
 }
 
-/** First run: prefers an interface with its own ASIO driver over the generic wrappers. */
-bool MainComponent::chooseBestSoundcard()
+/** The soundcard's own ASIO driver, ignoring the generic wrappers. Empty if there isn't one. */
+juce::String MainComponent::findSoundcardDriver()
 {
-    for (auto* type : devices.getAvailableDeviceTypes())
+    juce::String best;
+    for (auto* type : devices->getAvailableDeviceTypes())
     {
         if (type->getTypeName() != "ASIO")
             continue;
 
-        juce::String best;
         for (const auto& name : type->getDeviceNames())
         {
             if (name.containsIgnoreCase ("generic") || name.containsIgnoreCase ("asio4all")
@@ -488,23 +520,117 @@ bool MainComponent::chooseBestSoundcard()
             if (best.isEmpty() || name.containsIgnoreCase ("steinberg"))
                 best = name;
         }
-        if (best.isEmpty())
-            return false;
-
-        devices.initialise (2, 2, nullptr, false);
-        devices.setCurrentAudioDeviceType ("ASIO", true);
-        auto setup = devices.getAudioDeviceSetup();
-        setup.inputDeviceName = setup.outputDeviceName = best;
-        setup.useDefaultInputChannels = setup.useDefaultOutputChannels = true;
-        if (devices.setAudioDeviceSetup (setup, true).isNotEmpty() || devices.getCurrentAudioDevice() == nullptr)
-            return false;
-
-        // The UR22C and its siblings have their Hi-Z switch on input 2.
-        if (best.containsIgnoreCase ("steinberg"))
-            inputIndex = 1;
-        return true;
     }
-    return false;
+    return best;
+}
+
+/** Opens the named driver directly. Selecting ASIO first would load every installed driver in turn to compare them. */
+bool MainComponent::openSoundcardDriver (const juce::String& name)
+{
+    juce::XmlElement setup ("DEVICESETUP");
+    setup.setAttribute ("deviceType", "ASIO");
+    setup.setAttribute ("audioInputDeviceName", name);
+    setup.setAttribute ("audioOutputDeviceName", name);
+    setup.setAttribute ("audioDeviceBufferSize", 128);
+
+    driverError = devices->initialise (2, 2, &setup, false);
+    if (driverError.isEmpty() && devices->getCurrentAudioDevice() == nullptr)
+        driverError = "it didn't open";
+    if (driverError.isNotEmpty())
+        return false;
+
+    // The UR22C and its siblings have their Hi-Z switch on input 2.
+    if (name.containsIgnoreCase ("steinberg"))
+        inputIndex = 1;
+    return true;
+}
+
+void MainComponent::openWindowsAudio()
+{
+    // After a failed ASIO attempt the manager would otherwise stay on ASIO and try another driver.
+    if (devices->getCurrentAudioDeviceType() == "ASIO")
+    {
+        for (auto* type : devices->getAvailableDeviceTypes())
+            if (type->getTypeName() != "ASIO" && ! type->getDeviceNames().isEmpty())
+            {
+                devices->setCurrentAudioDeviceType (type->getTypeName(), true);
+                break;
+            }
+    }
+    else
+    {
+        devices->initialiseWithDefaultDevices (2, 2);
+    }
+
+    // Windows names both ends of a soundcard alike, such as "Line (Steinberg UR22C)". Play through the one the guitar is in.
+    auto setup = devices->getAudioDeviceSetup();
+    const auto cardName = [] (const juce::String& name) { return name.fromFirstOccurrenceOf ("(", false, false); };
+    const auto card = cardName (setup.inputDeviceName);
+
+    if (auto* type = devices->getCurrentDeviceTypeObject(); type != nullptr && card.isNotEmpty() && cardName (setup.outputDeviceName) != card)
+        for (const auto& name : type->getDeviceNames (false))
+            if (cardName (name) == card)
+            {
+                setup.outputDeviceName = name;
+                devices->setAudioDeviceSetup (setup, true);
+                break;
+            }
+
+    // This could be a microphone next to speakers.
+    mute.setToggleState (true, juce::sendNotification);
+}
+
+void MainComponent::switchToSoundcardDriver()
+{
+    const auto previous = devices->createStateXml();
+    const auto previousInput = inputIndex.load();
+    const auto driver = driverAvailable;
+    devices->closeAudioDevice();
+    juce::Thread::sleep (500); // Windows needs a moment to let go of the soundcard
+
+    if (! openSoundcardDriver (driver) && previous != nullptr)
+    {
+        inputIndex = previousInput;
+        devices->initialise (2, 2, previous.get(), false);
+    }
+    watchdog.restarted();
+    updateDeviceInfo();
+}
+
+void MainComponent::restartSoundcard()
+{
+    devices->closeAudioDevice();
+    devices->restartLastAudioDevice();
+    watchdog.restarted();
+    updateDeviceInfo();
+}
+
+void MainComponent::chooseOutput()
+{
+    auto* device = devices != nullptr ? devices->getCurrentAudioDevice() : nullptr;
+    auto* type = devices != nullptr ? devices->getCurrentDeviceTypeObject() : nullptr;
+    const auto chosen = outputChoice.getSelectedId() - 1;
+    if (device == nullptr || type == nullptr || chosen < 0)
+        return;
+
+    auto setup = devices->getAudioDeviceSetup();
+    if (type->hasSeparateInputsAndOutputs())
+    {
+        setup.outputDeviceName = outputChoice.getText();
+        setup.useDefaultOutputChannels = true;
+    }
+    else
+    {
+        setup.outputChannels.clear();
+        setup.outputChannels.setRange (chosen * 2, 2, true);
+        setup.useDefaultOutputChannels = false;
+    }
+
+    const auto error = devices->setAudioDeviceSetup (setup, true);
+    if (error.isNotEmpty())
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "That output didn't open", error, {}, this);
+    watchdog.restarted();
+    updateDeviceInfo();
 }
 
 void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -515,9 +641,10 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
 
 void MainComponent::updateDeviceInfo()
 {
-    auto* device = devices.getCurrentAudioDevice();
-    reconnect.setVisible (device == nullptr);
+    auto* device = devices->getCurrentAudioDevice();
     inputChoice.clear (juce::dontSendNotification);
+    outputChoice.clear (juce::dontSendNotification);
+    driverAvailable = device != nullptr && device->getTypeName() != "ASIO" ? findSoundcardDriver() : juce::String();
 
     if (device == nullptr)
     {
@@ -539,6 +666,24 @@ void MainComponent::updateDeviceInfo()
         inputChoice.setSelectedId (inputIndex + 1, juce::dontSendNotification);
     }
 
+    if (auto* type = devices->getCurrentDeviceTypeObject(); type != nullptr && type->hasSeparateInputsAndOutputs())
+    {
+        const auto outputs = type->getDeviceNames (false);
+        outputChoice.addItemList (outputs, 1);
+        outputChoice.setSelectedId (outputs.indexOf (devices->getAudioDeviceSetup().outputDeviceName) + 1, juce::dontSendNotification);
+    }
+    else
+    {
+        const auto numOutputs = device->getOutputChannelNames().size();
+        for (int i = 0; i < numOutputs; i += 2)
+            outputChoice.addItem (i + 1 < numOutputs ? "Outputs " + juce::String (i + 1) + "-" + juce::String (i + 2)
+                                                     : "Output " + juce::String (i + 1), i / 2 + 1);
+        const auto first = device->getActiveOutputChannels().findNextSetBit (0);
+        if (first >= 0)
+            outputChoice.setSelectedId (first / 2 + 1, juce::dontSendNotification);
+    }
+    outputChoice.setTooltip (outputChoice.getText());
+
     const auto rate = device->getCurrentSampleRate();
     const auto buffer = device->getCurrentBufferSizeSamples();
     const auto roundTrip = device->getInputLatencyInSamples() + device->getOutputLatencyInSamples();
@@ -548,9 +693,56 @@ void MainComponent::updateDeviceInfo()
                     juce::dontSendNotification);
 }
 
+/** Shows the one problem most worth fixing, with a button that fixes it. */
+void MainComponent::updateNotice()
+{
+    juce::String message, action;
+    auto* device = devices != nullptr ? devices->getCurrentAudioDevice() : nullptr;
+
+    if (devices == nullptr)
+    {
+        shownNotice = Notice::none;
+    }
+    else if (device == nullptr)
+    {
+        shownNotice = Notice::noSoundcard;
+        message = "No soundcard";
+        action = "Reconnect";
+    }
+    else if (engine.muted)
+    {
+        shownNotice = Notice::muted;
+        message = "The output is muted, so you won't hear anything";
+        action = "Unmute";
+    }
+    else if (device->getTypeName() != "ASIO")
+    {
+        shownNotice = Notice::slowDriver;
+        if (driverAvailable.isEmpty())
+            message = "Windows audio adds delay. Install your soundcard's ASIO driver to reduce it";
+        else
+        {
+            message = driverError.isEmpty() ? "Windows audio adds delay. Your soundcard's own driver is faster"
+                                            : "The soundcard's own driver didn't start: " + driverError;
+            action = driverError.isEmpty() ? "Use faster driver" : "Try again";
+        }
+    }
+    else
+    {
+        shownNotice = Notice::none;
+    }
+
+    notice.setText (message, juce::dontSendNotification);
+    noticeAction.setButtonText (action);
+    noticeAction.setVisible (action.isNotEmpty());
+}
+
 void MainComponent::showAudioSettings()
 {
-    auto* selector = new juce::AudioDeviceSelectorComponent (devices, 1, 2, 2, 2, false, false, false, false);
+    if (devices == nullptr)
+        return;
+
+    auto* selector = new juce::AudioDeviceSelectorComponent (*devices, 1, 2, 2, 2, false, false, false, false);
     selector->setSize (520, 420);
 
     juce::DialogWindow::LaunchOptions options;
@@ -589,8 +781,8 @@ void MainComponent::saveSettings()
     settings.setValue ("muted", mute.getToggleState());
     settings.setValue ("input", inputIndex.load());
 
-    if (devices.getCurrentAudioDevice() != nullptr)
-        if (const auto xml = devices.createStateXml())
+    if (devices != nullptr && devices->getCurrentAudioDevice() != nullptr)
+        if (const auto xml = devices->createStateXml())
             settings.setValue ("soundcard", xml.get());
 
     settings.saveIfNeeded();

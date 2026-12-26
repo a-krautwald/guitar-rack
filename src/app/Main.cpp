@@ -34,7 +34,7 @@ private:
             : DocumentWindow (JUCE_APPLICATION_NAME_STRING, juce::Colour (0xff161518), minimiseButton | closeButton)
         {
             setUsingNativeTitleBar (true);
-            setContentOwned (new MainComponent (settings), true);
+            setContentOwned (new MainComponent (settings, std::make_unique<juce::AudioDeviceManager>()), true);
             setResizable (false, false);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);

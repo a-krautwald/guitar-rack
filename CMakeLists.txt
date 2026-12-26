@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-project(GuitarRack VERSION 0.1.0 LANGUAGES C CXX)
+project(GuitarRack VERSION 0.1.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -28,29 +28,42 @@ if(GUITAR_RACK_BUILD_APP)
         FetchContent_MakeAvailable(JUCE)
     endif()
 
-    function(guitar_rack_configure target)
-        target_include_directories(${target} PRIVATE src)
-        target_compile_definitions(${target} PRIVATE
+    # JUCE and the window are compiled once and shared by the app and its tests.
+    add_library(rack_app STATIC src/app/MainComponent.cpp)
+    target_link_libraries(rack_app
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_gui_extra
+        PUBLIC
+            juce::juce_recommended_config_flags
+            juce::juce_recommended_warning_flags)
+    target_compile_definitions(rack_app
+        PUBLIC
             JUCE_WEB_BROWSER=0
             JUCE_USE_CURL=0
             JUCE_ASIO=1
             JUCE_APPLICATION_NAME_STRING="Guitar Rack"
-            JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}")
-        target_link_libraries(${target} PRIVATE
-            juce::juce_audio_utils
-            juce::juce_gui_extra
-            juce::juce_recommended_config_flags
-            juce::juce_recommended_warning_flags)
-    endfunction()
+            JUCE_APPLICATION_VERSION_STRING="${PROJECT_VERSION}"
+        INTERFACE
+            $<TARGET_PROPERTY:rack_app,COMPILE_DEFINITIONS>)
+    target_include_directories(rack_app
+        PUBLIC src
+        INTERFACE $<TARGET_PROPERTY:rack_app,INCLUDE_DIRECTORIES>)
 
     juce_add_gui_app(GuitarRack
         PRODUCT_NAME "Guitar Rack"
         COMPANY_NAME "Guitar Rack")
-    target_sources(GuitarRack PRIVATE src/app/Main.cpp src/app/MainComponent.cpp)
-    guitar_rack_configure(GuitarRack)
+    target_sources(GuitarRack PRIVATE src/app/Main.cpp)
+    target_link_libraries(GuitarRack PRIVATE rack_app)
+
+    # Runs the real window against simulated soundcards.
+    juce_add_console_app(app_tests)
+    target_sources(app_tests PRIVATE tests/app_tests.cpp)
+    target_link_libraries(app_tests PRIVATE rack_app)
+    add_test(NAME app_tests COMMAND app_tests)
 
     # Renders the window to a PNG with a synthetic guitar signal running through it.
     juce_add_console_app(ui_snapshot)
-    target_sources(ui_snapshot PRIVATE tests/ui_snapshot.cpp src/app/MainComponent.cpp)
-    guitar_rack_configure(ui_snapshot)
+    target_sources(ui_snapshot PRIVATE tests/ui_snapshot.cpp)
+    target_link_libraries(ui_snapshot PRIVATE rack_app)
 endif()

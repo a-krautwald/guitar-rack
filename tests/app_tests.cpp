@@ -1,0 +1,264 @@
+#include "app/MainComponent.h"
+
+#include <cstdio>
+
+/** Runs the real window against simulated soundcards: first-run choices, output routing and recovery. */
+namespace
+{
+int failures = 0;
+juce::File snapshotFile; // optional, shows the window with a warning up
+
+void check (bool ok, const char* what)
+{
+    std::printf ("%s %s\n", ok ? "ok  " : "FAIL", what);
+    failures += ok ? 0 : 1;
+}
+
+struct FakeDevice;
+FakeDevice* openDevice = nullptr;
+int timesOpened = 0;
+
+struct FakeDevice final : juce::AudioIODevice
+{
+    FakeDevice (const juce::String& out, const juce::String& in, const juce::String& type, int outs, bool shouldFail)
+        : AudioIODevice (out, type), inputName (in), numOutputs (outs), fails (shouldFail) {}
+    ~FakeDevice() override { close(); }
+
+    juce::StringArray getOutputChannelNames() override
+    {
+        juce::StringArray names;
+        for (int i = 0; i < numOutputs; ++i)
+            names.add ("Out " + juce::String (i + 1));
+        return names;
+    }
+    juce::StringArray getInputChannelNames() override      { return { "In 1", "In 2" }; }
+    juce::Array<double> getAvailableSampleRates() override { return { 48000.0 }; }
+    juce::Array<int> getAvailableBufferSizes() override    { return { 64, 128, 256, 512 }; }
+    int getDefaultBufferSize() override                    { return 512; }
+
+    juce::String open (const juce::BigInteger& in, const juce::BigInteger& out, double, int size) override
+    {
+        if (fails)
+            return "the driver is busy";
+        inputs = in;
+        outputs = out;
+        inputs.setRange (2, 32, false);
+        outputs.setRange (numOutputs, 32, false);
+        buffer = size;
+        opened = true;
+        openDevice = this;
+        ++timesOpened;
+        return {};
+    }
+    void close() override
+    {
+        stop();
+        opened = false;
+        if (openDevice == this)
+            openDevice = nullptr;
+    }
+    bool isOpen() override { return opened; }
+    void start (juce::AudioIODeviceCallback* c) override
+    {
+        callback = c;
+        if (callback != nullptr)
+            callback->audioDeviceAboutToStart (this);
+    }
+    void stop() override
+    {
+        if (auto* c = std::exchange (callback, nullptr))
+            c->audioDeviceStopped();
+    }
+    bool isPlaying() override                            { return callback != nullptr; }
+    juce::String getLastError() override                 { return {}; }
+    int getCurrentBufferSizeSamples() override           { return buffer; }
+    double getCurrentSampleRate() override               { return 48000.0; }
+    int getCurrentBitDepth() override                    { return 24; }
+    juce::BigInteger getActiveOutputChannels() const override { return outputs; }
+    juce::BigInteger getActiveInputChannels() const override  { return inputs; }
+    int getOutputLatencyInSamples() override             { return buffer; }
+    int getInputLatencyInSamples() override              { return buffer; }
+
+    /** Plays the guitar into input 2 for one window refresh. Returns the loudest output sample. */
+    float run (bool frozen = false)
+    {
+        std::vector<float> quiet (static_cast<size_t> (buffer)), guitar (quiet.size()), left (quiet.size()), right (quiet.size());
+        const float* in[] = { quiet.data(), guitar.data() };
+        float* out[] = { left.data(), right.data() };
+        float peak = 0.0f;
+        for (int done = 0; done < 1600; done += buffer)
+        {
+            for (auto& x : guitar)
+                x = frozen ? 0.1f : 0.2f * static_cast<float> (std::sin (0.0144 * t++));
+            callback->audioDeviceIOCallbackWithContext (in, inputs.countNumberOfSetBits(), out, outputs.countNumberOfSetBits(), buffer, {});
+            for (auto y : left)
+                peak = juce::jmax (peak, std::abs (y));
+        }
+        return peak;
+    }
+
+    juce::String inputName;
+    int numOutputs, buffer = 0;
+    bool fails, opened = false;
+    double t = 0.0;
+    juce::BigInteger inputs, outputs;
+    juce::AudioIODeviceCallback* callback = nullptr;
+};
+
+struct FakeType final : juce::AudioIODeviceType
+{
+    FakeType (const juce::String& name, juce::StringArray in, juce::StringArray out, bool separateEnds, bool shouldFail)
+        : AudioIODeviceType (name), ins (in), outs (out), separate (separateEnds), fails (shouldFail) {}
+
+    void scanForDevices() override {}
+    juce::StringArray getDeviceNames (bool wantInputs) const override { return wantInputs ? ins : outs; }
+    int getDefaultDeviceIndex (bool) const override { return 0; }
+    int getIndexOfDevice (juce::AudioIODevice* d, bool asInput) const override
+    {
+        return d == nullptr ? -1 : (asInput ? ins : outs).indexOf (asInput ? static_cast<FakeDevice*> (d)->inputName : d->getName());
+    }
+    bool hasSeparateInputsAndOutputs() const override { return separate; }
+    juce::AudioIODevice* createDevice (const juce::String& out, const juce::String& in) override
+    {
+        return new FakeDevice (out.isNotEmpty() ? out : in, in, getTypeName(), separate ? 2 : 4, fails);
+    }
+
+    juce::StringArray ins, outs;
+    bool separate, fails;
+};
+
+struct Machine
+{
+    bool hasDriver = true, driverFails = false;
+};
+
+struct FakeManager final : juce::AudioDeviceManager
+{
+    explicit FakeManager (Machine m) : machine (m) {}
+    void createAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& list) override
+    {
+        list.add (new FakeType ("Windows Audio", { "Line (Steinberg UR22C)", "Microphone (Laptop)" },
+                                { "Speakers (Laptop)", "Line (Steinberg UR22C)" }, true, false));
+        const juce::StringArray drivers = machine.hasDriver ? juce::StringArray { "Generic Low Latency ASIO Driver", "Yamaha Steinberg USB ASIO", "ZZ ASIO" }
+                                                            : juce::StringArray { "ASIO4ALL v2" };
+        list.add (new FakeType ("ASIO", drivers, drivers, false, machine.driverFails));
+    }
+    Machine machine;
+};
+
+struct Session
+{
+    explicit Session (Machine m = {}) : window (settings, std::make_unique<FakeManager> (m)) {}
+
+    float run (double seconds, bool frozen = false)
+    {
+        float peak = 0.0f;
+        for (int i = 0; i < juce::roundToInt (seconds * 30.0); ++i)
+        {
+            peak = openDevice != nullptr ? openDevice->run (frozen) : 0.0f;
+            window.refresh();
+        }
+        return peak;
+    }
+
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings { file.getFile(), {} };
+    MainComponent window;
+};
+
+void testSteinbergDriver()
+{
+    Session s;
+    check (openDevice != nullptr && openDevice->getName() == "Yamaha Steinberg USB ASIO", "first run opens the Steinberg driver");
+    if (openDevice == nullptr)
+        return;
+    check (openDevice->buffer == 128, "with a small buffer");
+    check (s.window.inputChoice.getText() == "Input 2", "on the Hi-Z input");
+    check (! s.window.mute.getToggleState(), "not muted");
+    check (s.run (0.5) > 0.03f, "the guitar is audible");
+    check (s.window.notice.getText().isEmpty(), "with nothing to warn about");
+
+    s.window.outputChoice.setSelectedId (2, juce::sendNotificationSync);
+    check (openDevice->outputs[2] && openDevice->outputs[3] && ! openDevice->outputs[0], "outputs 3-4 can be chosen");
+    check (s.window.outputChoice.getText() == "Outputs 3-4", "and are shown as chosen");
+    check (s.run (0.5) > 0.03f, "and play the guitar");
+}
+
+void testNoDriver()
+{
+    Session s ({ false, false });
+    check (openDevice != nullptr && openDevice->getTypeName() == "Windows Audio", "without a driver, Windows audio opens");
+    if (openDevice == nullptr)
+        return;
+    check (s.window.outputChoice.getText() == "Line (Steinberg UR22C)", "playing through the soundcard the guitar is in");
+    s.window.inputChoice.setSelectedId (2, juce::sendNotificationSync);
+    check (s.run (0.5) < 0.0001f && s.window.notice.getText().contains ("muted"), "starts muted and says so");
+    s.window.noticeAction.onClick();
+    check (s.run (0.5) > 0.03f, "the Unmute button works");
+    check (s.window.notice.getText().contains ("Install"), "suggests installing the driver");
+    s.window.outputChoice.setSelectedId (1, juce::sendNotificationSync);
+    check (openDevice->getName() == "Speakers (Laptop)", "another output device can be chosen");
+}
+
+void testFailingDriver()
+{
+    Session s ({ true, true });
+    check (openDevice != nullptr && openDevice->getTypeName() == "Windows Audio", "a failing driver falls back to Windows audio");
+    s.run (0.1);
+    s.window.noticeAction.onClick(); // unmute
+    s.run (0.1);
+    check (s.window.notice.getText().contains ("the driver is busy"), "and the reason is shown");
+}
+
+void testSwitchingFromWindowsAudio()
+{
+    // As left behind by version 0.1.0: Windows audio saved, with the driver installed.
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    settings.setValue ("soundcard", "<DEVICESETUP deviceType=\"Windows Audio\" audioOutputDeviceName=\"Speakers (Laptop)\""
+                                    " audioInputDeviceName=\"Line (Steinberg UR22C)\"/>");
+    MainComponent window (settings, std::make_unique<FakeManager> (Machine {}));
+    window.mute.setToggleState (false, juce::sendNotificationSync);
+    window.refresh();
+    if (snapshotFile != juce::File())
+        if (juce::FileOutputStream stream (snapshotFile); stream.openedOk())
+            juce::PNGImageFormat().writeImageToStream (window.createComponentSnapshot (window.getLocalBounds()), stream);
+    check (window.noticeAction.getButtonText() == "Use faster driver", "offers the driver to someone on Windows audio");
+    window.noticeAction.onClick();
+    check (openDevice != nullptr && openDevice->getName() == "Yamaha Steinberg USB ASIO", "and switches to it");
+    check (window.inputChoice.getText() == "Input 2", "on the Hi-Z input");
+}
+
+void testRecovery()
+{
+    Session s;
+    s.run (5.0);
+    auto before = timesOpened;
+    s.run (5.0);
+    check (timesOpened == before, "a working soundcard is left alone");
+    s.run (3.0, true);
+    check (timesOpened == before + 1, "a frozen input restarts the soundcard once");
+    check (s.run (0.5) > 0.03f, "and the guitar is back");
+
+    s.run (5.0);
+    before = timesOpened;
+    for (int i = 0; i < 60; ++i)
+        s.window.refresh(); // no audio blocks arriving at all
+    check (timesOpened > before, "a stalled soundcard is restarted");
+}
+} // namespace
+
+int main (int argc, char* argv[])
+{
+    const juce::ScopedJuceInitialiser_GUI juce;
+    if (argc > 1)
+        snapshotFile = juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]);
+
+    testSteinbergDriver();
+    testNoDriver();
+    testFailingDriver();
+    testSwitchingFromWindowsAudio();
+    testRecovery();
+    std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
+    return failures == 0 ? 0 : 1;
+}

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dsp/Engine.h"
+#include "dsp/InputWatchdog.h"
 #include "dsp/Tuner.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -83,8 +84,8 @@ class MainComponent final : public juce::Component,
                             private juce::Timer
 {
 public:
-    /** Pass openAudio = false to drive the engine by hand, without a soundcard. */
-    explicit MainComponent (juce::PropertiesFile&, bool openAudio = true);
+    /** Pass no device manager to drive the engine by hand, without a soundcard. */
+    MainComponent (juce::PropertiesFile&, std::unique_ptr<juce::AudioDeviceManager>);
     ~MainComponent() override;
 
     void paint (juce::Graphics&) override;
@@ -95,6 +96,11 @@ public:
     void prepare (double sampleRate);
     void refresh();
 
+    juce::ComboBox inputChoice, outputChoice;
+    juce::TextButton mute { "Mute" };
+    juce::Label notice, status;
+    juce::TextButton noticeAction;
+
 private:
     void audioDeviceIOCallbackWithContext (const float* const*, int, float* const*, int, int,
                                            const juce::AudioIODeviceCallbackContext&) override;
@@ -104,7 +110,13 @@ private:
     void timerCallback() override { refresh(); }
 
     void openSoundcard();
-    bool chooseBestSoundcard();
+    void openWindowsAudio();
+    juce::String findSoundcardDriver();
+    bool openSoundcardDriver (const juce::String& name);
+    void switchToSoundcardDriver();
+    void restartSoundcard();
+    void chooseOutput();
+    void updateNotice();
     void showAudioSettings();
     void updateDeviceInfo();
     void loadSettings();
@@ -113,7 +125,7 @@ private:
     juce::PropertiesFile& settings;
     RackLookAndFeel lookAndFeel;
     juce::TooltipWindow tooltips { this };
-    juce::AudioDeviceManager devices;
+    std::unique_ptr<juce::AudioDeviceManager> devices;
     juce::Component::SafePointer<juce::DialogWindow> settingsWindow;
 
     rack::Tuner tuner;
@@ -121,12 +133,14 @@ private:
     double tunerSampleRate = 0.0;
     std::atomic<int> inputIndex { 0 };
 
-    juce::Label title, status;
-    juce::TextButton audioSettings { "Audio settings" }, reconnect { "Reconnect" };
-    juce::ComboBox inputChoice;
+    rack::InputWatchdog watchdog;
+    juce::String driverAvailable, driverError; // an ASIO driver that could be used instead of Windows audio
+    enum class Notice { none, noSoundcard, slowDriver, muted } shownNotice = Notice::none;
+
+    juce::Label title;
+    juce::TextButton audioSettings { "Audio settings" };
     LevelMeter inputMeter, outputMeter;
     Knob inputTrim, outputLevel;
-    juce::TextButton mute { "Mute" };
     TunerPedal tunerPedal;
     GatePedal gatePedal;
 

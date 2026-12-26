@@ -11,7 +11,7 @@ int main (int argc, char* argv[])
     const juce::ScopedJuceInitialiser_GUI juce;
     const juce::TemporaryFile settingsFile;
     juce::PropertiesFile settings (settingsFile.getFile(), {});
-    MainComponent window (settings, false);
+    MainComponent window (settings, nullptr);
 
     constexpr double rate = 48000.0, hz = 82.0;
     constexpr int block = 128;

@@ -24,7 +24,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -A x64
       - name: Build
-        run: cmake --build build --config Release --parallel --target GuitarRack dsp_tests ui_snapshot
+        run: cmake --build build --config Release --parallel --target GuitarRack dsp_tests app_tests ui_snapshot
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Check that the app starts and stays open
@@ -48,7 +48,7 @@ jobs:
           Copy-Item "build/GuitarRack_artefacts/Release/Guitar Rack.exe", LICENSE, README.md package
       - uses: actions/upload-artifact@v4
         with:
-          name: GuitarRack-windows-x64
+          name: GuitarRack-0.1.1-windows-x64
           path: package
       - uses: actions/upload-artifact@v4
         with:
