@@ -1,5 +1,7 @@
 # Guitar Rack
 
+![The whole board: tuner and amp at the top, two rows of pedals below, with input and output meters at the sides](docs/screenshots/window.jpg)
+
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
 Version 0.9.0 has these, in the order the signal passes through them until you move them:
@@ -19,6 +21,8 @@ Version 0.9.0 has these, in the order the signal passes through them until you m
 | Delay | Tape-style echo, up to endless repeats |
 | Reverb | A large hall, with tails of up to 30 seconds |
 
+![Steam rising from the amp's glowing valves](docs/screenshots/steam.gif)
+
 ## The board
 
 Drag a pedal by its body to move it. A pedal that's bypassed is dimmed, and its light is off. The upper row plays into the amp, and the lower row comes after it. Order matters: a reverb before the fuzz turns into a roaring wash, and after the amp it's a room. The octave, overdrive, fuzz and amp have a single input, so a stereo sound becomes mono when it passes through them. With the keyboard, tab to a pedal and use Ctrl and the arrow keys.
@@ -26,6 +30,8 @@ Drag a pedal by its body to move it. A pedal that's bypassed is dimmed, and its 
 ## Presets
 
 Pick one at the top of the window: **Doom**, **Atmospheric black metal** or **Drone**. **Save** keeps the current sound as a preset of your own, including the order of the pedals. Presets leave the input trim, gate threshold, output level and mute alone, since those belong to your guitar and room. If you load a preset without saving your changes, they're kept under **Last unsaved sound**.
+
+![The Atmospheric black metal preset, with the pedals it uses lit and the rest dimmed](docs/screenshots/preset.jpg)
 
 ## Setting up
 
