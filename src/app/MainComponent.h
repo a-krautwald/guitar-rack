@@ -136,7 +136,7 @@ public:
 class BoardUnit : public juce::Component
 {
 public:
-    BoardUnit (rack::Engine::Unit, const juce::String& name);
+    BoardUnit (rack::Engine::Item, const juce::String& name);
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
@@ -146,7 +146,7 @@ public:
     virtual void sync();
     virtual void switchOn() {}
 
-    const rack::Engine::Unit unit;
+    const rack::Engine::Item item;
     std::vector<std::unique_ptr<Knob>> knobs;
     RemoveButton remove;
 
@@ -167,7 +167,8 @@ private:
 class Pedal final : public BoardUnit
 {
 public:
-    Pedal (rack::Engine::Unit, const juce::String& name, const juce::String& key,
+    /** The key, if there is one, is only for the tooltip. */
+    Pedal (rack::Engine::Item, const juce::String& name, const juce::String& key,
            rack::Switch* onOff, std::initializer_list<rack::Parameter*>);
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -188,16 +189,18 @@ private:
     std::array<look::Picture, 2> faces; // bypassed, and on
 };
 
-/** A pedal or amp that isn't in use, small. Click it to put it on the board, or drag it to where it should go. */
+/** A kind of pedal that there's still one of, small. Click it to put it on the board, or drag it to where it should go. */
 class ShelfItem final : public juce::Button
 {
 public:
-    explicit ShelfItem (BoardUnit&);
+    explicit ShelfItem (rack::Engine::Unit);
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
 
-    BoardUnit& item;
+    const rack::Engine::Unit unit;
+    /** Goes by the name of what it would put on the board, so that a second one says so. */
+    void offer (const BoardUnit&);
     std::function<void (juce::Point<int> mouse)> onDrag; // in the parent
     std::function<void()> onDrop;
 
@@ -285,11 +288,11 @@ public:
 
     /** Saves the sound under this name. Returns what's wrong with the name, or nothing. */
     juce::String savePreset (const juce::String& name);
-    BoardUnit& boardUnit (rack::Engine::Unit);
-    Pedal& pedal (rack::Engine::Unit); // not for the amp
+    BoardUnit& boardUnit (rack::Engine::Item);
+    Pedal& pedal (rack::Engine::Item); // not for the amp
     ShelfItem& shelfItem (rack::Engine::Unit);
 
-    /** Puts a pedal or the amp from the shelf in its usual place on the board, switched on. */
+    /** Puts a pedal or the amp from the shelf in its usual place on the board, switched on. A second one goes next to the first. */
     void addToBoard (BoardUnit&);
     void takeOffBoard (BoardUnit&);
 
@@ -328,17 +331,24 @@ private:
     bool nudge (juce::KeyPress);
     bool isOnBoard (const BoardUnit&) const;
     void useRows();
+    void makePedals (int copy);
+    /** What a click on the shelf puts on the board: the first of its kind that isn't there. Nothing if they all are. */
+    BoardUnit* nextOnShelf (rack::Engine::Unit) const;
+    /** The one that the keyboard works: the first of its kind, unless only the second is on the board. Nothing if neither is. */
+    Pedal* inReach (rack::Engine::Unit);
+    /** This row, or the other one if this is too full to turn the knobs. */
+    size_t rowWithRoom (const BoardUnit&, size_t wanted) const;
+    bool hasRoom (const BoardUnit&, size_t row) const;
     void switchOnIfNew (BoardUnit&);
     void placeSteam();
     juce::Path signalPath() const;
     void drawSignalPath (juce::Graphics&) const;
     /** Where something is, or is on its way to, or will land when it's dropped. */
     juce::Rectangle<float> placeOf (const BoardUnit&) const;
-    void addToFreeze();
+    void addToFreeze (Pedal&);
     void addMidiTargets();
     void midiChanged();
     void openControllers();
-    StompButton* superTrigger = nullptr;
     void loadSettings();
     void saveSettings();
 
@@ -380,15 +390,12 @@ private:
     LevelMeter inputMeter, outputMeter;
     Knob inputTrim, outputLevel;
     TunerPedal tunerPedal;
-    Pedal gatePedal, sustainPedal, octavePedal, overdrivePedal, fuzzPedal, modulationPedal, superFreezePedal, freezePedal, delayPedal, reverbPedal;
     AmpPanel ampPanel;
     ValveHeat valveHeat;
-    const std::array<Pedal*, 10> pedals { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal,
-                                         &modulationPedal, &superFreezePedal, &freezePedal, &delayPedal, &reverbPedal };
-    const std::array<BoardUnit*, 11> units { &gatePedal, &sustainPedal, &octavePedal, &overdrivePedal, &fuzzPedal, &ampPanel,
-                                             &modulationPedal, &superFreezePedal, &freezePedal, &delayPedal, &reverbPedal };
+    std::vector<std::unique_ptr<Pedal>> pedals; // two of each
+    std::vector<BoardUnit*> units;              // the same and the amp
     std::array<std::vector<BoardUnit*>, 2> rows; // the signal goes through the upper one first
-    std::array<std::unique_ptr<ShelfItem>, 11> shelfItems;
+    std::array<std::unique_ptr<ShelfItem>, rack::Engine::numUnits> shelfItems; // in the usual order
     BoardUnit* dragged = nullptr;
     bool draggedToShelf = false;
     juce::Rectangle<int> slot; // where the dragged pedal will land

@@ -483,26 +483,26 @@ void testRearranging()
         reverb.mouseDown (event (grab));
         reverb.mouseDrag (event (grab + (target - reverb.getPosition()).toFloat()));
         check (reverb.getPosition() == target, "a dragged pedal follows the mouse");
-        check (window.engine.order() == rack::Engine::usualOrder, "the sound waits until it's dropped");
+        check (window.engine.board() == rack::Engine::usualBoard(), "the sound waits until it's dropped");
         snapshot (window, "-drag");
         reverb.mouseUp (event (grab));
-        const rack::Engine::Order expected { Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::reverb, Unit::fuzz,
+        const rack::Engine::Items expected { Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::reverb, Unit::fuzz,
                                              Unit::amp, Unit::modulation, Unit::superFreeze, Unit::freeze, Unit::delay };
-        check (window.engine.order() == expected, "dropping it puts it before the fuzz");
+        check (window.engine.board() == expected, "dropping it puts it before the fuzz");
 
         reverb.mouseDown (event (grab));
         reverb.mouseUp (event (grab));
-        check (window.engine.order() == expected, "a click doesn't move it");
+        check (window.engine.board() == expected, "a click doesn't move it");
 
         // The amp goes anywhere too.
         auto& amp = window.boardUnit (Unit::amp);
         const auto dropAmp = [&] (juce::Point<int> centre) { amp.onDrag (centre - juce::Point<int> (amp.getWidth() / 2, amp.getHeight() / 2)); amp.onDrop(); window.resized(); };
         dropAmp ({ 220, 300 });
-        check (window.engine.order().front() == Unit::amp, "the amp can go first");
+        check (window.engine.board().front() == Unit::amp, "the amp can go first");
         dropAmp ({ 1380, 700 });
-        check (window.engine.order().back() == Unit::amp && amp.getY() == window.pedal (Unit::delay).getY(), "or last, in the lower row");
+        check (window.engine.board().back() == Unit::amp && amp.getY() == window.pedal (Unit::delay).getY(), "or last, in the lower row");
         dropAmp ({ window.pedal (Unit::freeze).getBounds().getCentreX() + 10, 700 });
-        const auto order = window.engine.order();
+        const auto order = window.engine.board();
         check (std::find (order.begin(), order.end(), Unit::amp) - std::find (order.begin(), order.end(), Unit::freeze) == 1, "or between two pedals");
         window.resized();
         snapshot (window, "-amp-below");
@@ -514,12 +514,12 @@ void testRearranging()
             window.pedal (unit).onDrag ({ 1300, 160 });
             window.pedal (unit).onDrop();
         }
-        check (window.engine.order().back() == Unit::amp, "every pedal can go before the amp");
+        check (window.engine.board().back() == Unit::amp, "every pedal can go before the amp");
         window.resized();
         snapshot (window, "-full-row");
     }
     MainComponent window (settings, nullptr);
-    check (window.engine.order().back() == Unit::amp, "the order is remembered");
+    check (window.engine.board().back() == Unit::amp, "the order is remembered");
     check (window.boardUnit (Unit::amp).getY() > window.pedal (Unit::fuzz).getY(), "and so are the rows");
     check (window.pedal (Unit::reverb).getX() < window.pedal (Unit::fuzz).getX() && window.pedal (Unit::reverb).getY() == window.pedal (Unit::fuzz).getY(),
            "and shown");
@@ -528,7 +528,7 @@ void testRearranging()
 void testBuildingABoard()
 {
     using Unit = rack::Engine::Unit;
-    using Units = std::vector<Unit>;
+    using Units = rack::Engine::Items;
     juce::TemporaryFile file;
     juce::PropertiesFile settings (file.getFile(), {});
     {
@@ -536,9 +536,9 @@ void testBuildingABoard()
         auto& engine = window.engine;
         engine.fuzzTone = 8.0f;
         window.presets.save ("Mine");
-        check (! window.shelfItem (Unit::fuzz).isVisible(), "a pedal on the board isn't on the shelf");
+        check (window.shelfItem (Unit::fuzz).getButtonText() == "Fuzz 2" && ! window.shelfItem (Unit::amp).isVisible(), "the shelf has a second of each pedal, but not of the amp");
         window.pedal (Unit::fuzz).remove.onClick();
-        check (! engine.isOnBoard (Unit::fuzz) && ! window.pedal (Unit::fuzz).isVisible() && window.shelfItem (Unit::fuzz).isVisible(), "the cross puts a pedal on the shelf");
+        check (! engine.isOnBoard (Unit::fuzz) && ! window.pedal (Unit::fuzz).isVisible() && window.shelfItem (Unit::fuzz).getButtonText() == "Fuzz", "the cross puts a pedal on the shelf");
         check (window.presets.isEdited(), "which counts as a change to the preset");
         const auto wasOn = engine.fuzzOn.load();
         window.keyPressed (juce::KeyPress ('5', {}, '5'));
@@ -546,7 +546,7 @@ void testBuildingABoard()
         engine.fuzzOn = false;
         window.pedal (Unit::fuzz).sync();
         window.shelfItem (Unit::fuzz).onClick();
-        check (engine.order() == rack::Engine::usualOrder && engine.fuzzOn.load() && juce::exactlyEqual (engine.fuzzTone.load(), 8.0f),
+        check (engine.board() == rack::Engine::usualBoard() && engine.fuzzOn.load() && juce::exactlyEqual (engine.fuzzTone.load(), 8.0f),
                "a click puts it back in its place, on, with its knobs as they were");
 
         // Drag one down to the shelf.
@@ -586,7 +586,8 @@ void testBuildingABoard()
         item.mouseDrag (event (target.toFloat(), true));
         item.mouseDrag (event (grab.translated (20.0f, 5.0f), true));
         item.mouseUp (event (grab.translated (20.0f, 5.0f), true));
-        check (engine.board() == Units { Unit::amp }, "dropping it back on the shelf leaves it there");
+        check (engine.board() == Units { Unit::reverb, Unit::amp }, "dropping a second one back on the shelf leaves it there");
+        window.pedal (Unit::reverb).remove.onClick();
 
         for (auto unit : { Unit::fuzz, Unit::freeze, Unit::octave })
             window.shelfItem (unit).onClick();
@@ -608,6 +609,176 @@ void testBuildingABoard()
         check (engine.board().size() == rack::Engine::numUnits, "a preset brings its whole board");
         window.presets.load ("Small");
         check (engine.board() == Units { Unit::octave, Unit::fuzz, Unit::amp }, "or its small one");
+    }
+}
+
+/** Picks a preset from the list. Returns false if it isn't there. */
+bool choose (MainComponent& w, const juce::String& name)
+{
+    for (int i = 0; i < w.presetChoice.getNumItems(); ++i)
+        if (w.presetChoice.getItemText (i) == name)
+        {
+            w.presetChoice.setSelectedId (w.presetChoice.getItemId (i), juce::sendNotificationSync);
+            return true;
+        }
+    return false;
+}
+
+/** Plays the part of a MIDI controller. The time moves on by itself, faster than that of the window. */
+struct Controller
+{
+    explicit Controller (MainComponent& w) : window (w) {}
+
+    void send (const juce::MidiMessage& m, double wait = 10.0) { window.midiArrived ("Pedalboard", m, now += wait); }
+    void cc (int number, int value, double wait = 10.0)       { send (juce::MidiMessage::controllerEvent (1, number, value), wait); }
+    void stomp (int number)
+    {
+        cc (number, 127);
+        cc (number, 0);
+    }
+    void sweep (int number, int from, int to)
+    {
+        for (int v = from; v != to; v += from < to ? 1 : -1)
+            cc (number, v);
+        cc (number, to);
+    }
+
+    MainComponent& window;
+    double now = 1000.0;
+};
+
+void testTwoOfAKind()
+{
+    using Unit = rack::Engine::Unit;
+    using Units = rack::Engine::Items;
+    const rack::Engine::Item fuzz2 { Unit::fuzz, 1 }, freeze2 { Unit::freeze, 1 }, super2 { Unit::superFreeze, 1 };
+    const auto press = [] (MainComponent& w, char key) { w.keyPressed (juce::KeyPress (key, {}, static_cast<juce::juce_wchar> (key))); };
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    {
+        MainComponent window (settings, nullptr);
+        auto& engine = window.engine;
+        choose (window, "Doom"); // gate, octave, fuzz, amp, reverb
+        window.resized();
+        window.midi.assign ({ "Pedalboard", MidiSource::Type::controller, 1, 20 }, "fuzzOn", MidiStyle::momentary);
+        window.shelfItem (Unit::fuzz).onClick();
+        check (engine.board() == Units { Unit::gate, Unit::octave, Unit::fuzz, fuzz2, Unit::amp, Unit::reverb } && engine.second.fuzzOn.load(), "a click puts a second fuzz after the first, switched on");
+        check (window.pedal (fuzz2).isVisible() && window.pedal (fuzz2).getName() == "Fuzz 2" && ! window.shelfItem (Unit::fuzz).isVisible(), "and then there are no more of them");
+        check (window.presets.isEdited(), "which counts as a change to the preset");
+        window.pedal (fuzz2).knobs[1]->slider.setValue (9.0, juce::sendNotificationSync);
+        check (juce::exactlyEqual (engine.second.fuzzTone.load(), 9.0f) && juce::exactlyEqual (engine.fuzzTone.load(), 4.0f), "its knobs are its own");
+        window.resized();
+        snapshot (window, "-two-fuzzes");
+
+        // The keys and an existing MIDI mapping stay with the first.
+        press (window, '5');
+        check (! engine.fuzzOn.load() && engine.second.fuzzOn.load(), "the key works the first one");
+        Controller controller (window);
+        controller.stomp (20);
+        check (engine.fuzzOn.load() && engine.second.fuzzOn.load(), "and so does a button that was mapped before");
+        window.setMapping (true);
+        window.midiMapper.tileFor ("fuzzOn2")->onClick();
+        controller.stomp (24);
+        window.setMapping (false);
+        controller.stomp (24);
+        check (engine.fuzzOn.load() && ! engine.second.fuzzOn.load(), "the second has a MIDI name of its own");
+
+        // Drag the second in front of the first.
+        auto& second = window.pedal (fuzz2);
+        second.onDrag ({ window.pedal (Unit::octave).getX() - second.getWidth() / 2 - 20, second.getY() });
+        second.onDrop();
+        check (engine.board() == Units { Unit::gate, fuzz2, Unit::octave, Unit::fuzz, Unit::amp, Unit::reverb }, "either can go anywhere");
+        check (window.savePreset ("Two fuzzes").isEmpty() && ! window.presets.isEdited(), "two of a kind can be saved");
+
+        window.pedal (Unit::fuzz).remove.onClick();
+        check (window.shelfItem (Unit::fuzz).getButtonText() == "Fuzz" && engine.isOnBoard (fuzz2), "taking the first off leaves the second");
+        press (window, '5');
+        check (engine.second.fuzzOn.load(), "which the key works now");
+
+        choose (window, "Drone");
+        check (! engine.isOnBoard (fuzz2) && juce::exactlyEqual (engine.second.fuzzTone.load(), 4.0f), "a preset without a second fuzz puts it away");
+        choose (window, "Two fuzzes");
+        check (engine.board() == Units { Unit::gate, fuzz2, Unit::octave, Unit::fuzz, Unit::amp, Unit::reverb } && juce::exactlyEqual (engine.second.fuzzTone.load(), 9.0f)
+                   && ! engine.second.fuzzOn.load(), "and yours brings it back as it was");
+    }
+    {
+        MainComponent window (settings, nullptr);
+        auto& engine = window.engine;
+        check (engine.isOnBoard (fuzz2) && juce::exactlyEqual (engine.second.fuzzTone.load(), 9.0f) && ! window.presets.isEdited(), "it's still there after a restart");
+        Controller controller (window);
+        const auto wasOn = engine.second.fuzzOn.load();
+        controller.stomp (24);
+        check (engine.second.fuzzOn.load() != wasOn, "and so is its mapping");
+
+        // From the shelf by mouse, which leaves the first where it is.
+        juce::Component& item = window.shelfItem (Unit::reverb);
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const juce::Point<float> grab (10.0f, 10.0f);
+        const auto event = [&] (juce::Point<float> position, bool moved)
+        {
+            const auto now = juce::Time::getCurrentTime();
+            return juce::MouseEvent (source, position, juce::ModifierKeys::leftButtonModifier, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, &item, &item, now, grab, now, 1, moved);
+        };
+        const auto target = (juce::Point<int> (220, 280) - item.getPosition()).toFloat();
+        item.mouseDown (event (grab, false));
+        item.mouseDrag (event (target, true));
+        item.mouseDrag (event (target.translated (1.0f, 0.0f), true));
+        item.mouseUp (event (target, true));
+        check (engine.board().front() == rack::Engine::Item { Unit::reverb, 1 } && engine.board().back() == Unit::reverb && engine.board().size() == 7, "a second one can be dragged from the shelf");
+
+        // Two freezes and two super freezes
+        std::vector<float> in (24000), left (in), right (in);
+        for (size_t i = 0; i < in.size(); ++i)
+            in[i] = 0.2f * std::sin (0.03f * static_cast<float> (i));
+        window.prepare (48000.0);
+        const auto play = [&] { engine.process (in.data(), left.data(), right.data(), static_cast<int> (in.size())); window.refresh(); };
+        for (auto unit : { Unit::freeze, Unit::freeze, Unit::superFreeze, Unit::superFreeze })
+            window.shelfItem (unit).onClick();
+        play();
+        press (window, 'a');
+        press (window, 's');
+        play();
+        check (engine.freezeLayers.load() == 1 && engine.second.freezeLayers.load() == 0 && engine.superLayers.load() == 1 && engine.second.superLayers.load() == 0, "A and S work the first ones");
+        window.pedal (freeze2).stomp (0).onClick();
+        play();
+        window.pedal (freeze2).stomp (0).onClick();
+        for (int i = 0; i < 3; ++i)
+        {
+            window.pedal (super2).stomp (0).onClick();
+            play();
+        }
+        check (engine.freezeLayers.load() == 1 && engine.second.freezeLayers.load() == 2 && engine.superLayers.load() == 1 && engine.second.superLayers.load() == 3, "the second ones hold layers of their own");
+        window.resized();
+        snapshot (window, "-two-freezes");
+        window.pedal (super2).stomp (1).onClick();
+        play();
+        play();
+        check (engine.superLayers.load() == 1 && engine.second.superLayers.load() == 0, "and let go on their own");
+        window.pedal (freeze2).remove.onClick();
+        check (engine.freezeOn.load() && ! engine.second.freezeOn.load(), "also when one is taken off");
+
+        // Everything there is
+        choose (window, Presets::emptyBoardName);
+        window.resized();
+        for (int copy = 0; copy < 2; ++copy)
+            for (auto unit : rack::Engine::usualOrder)
+                if (window.shelfItem (unit).isVisible())
+                    window.shelfItem (unit).onClick();
+        check (engine.board().size() == 21, "two of each pedal fit with the amp");
+        window.resized();
+        snapshot (window, "-everything");
+        auto narrowest = 1000;
+        for (const auto& i : engine.board())
+            for (auto& k : window.boardUnit (i).knobs)
+                if (i != Unit::amp) // which has two rows of them
+                    narrowest = juce::jmin (narrowest, k->getWidth());
+        check (narrowest >= 18, "with room to turn every knob");
+        auto& delay = window.pedal (Unit::delay);
+        const auto lower = delay.getY();
+        delay.onDrag ({ 600, 160 });
+        delay.onDrop();
+        window.resized();
+        check (delay.getY() == lower, "a row that's full takes no more");
     }
 }
 
@@ -675,29 +846,6 @@ void testTempoStrip()
     MainComponent window (settings, nullptr);
     check (window.tempoStrip.number.getText() == "120", "the tempo is remembered");
 }
-
-/** Plays the part of a MIDI controller. The time moves on by itself, faster than that of the window. */
-struct Controller
-{
-    explicit Controller (MainComponent& w) : window (w) {}
-
-    void send (const juce::MidiMessage& m, double wait = 10.0) { window.midiArrived ("Pedalboard", m, now += wait); }
-    void cc (int number, int value, double wait = 10.0)       { send (juce::MidiMessage::controllerEvent (1, number, value), wait); }
-    void stomp (int number)
-    {
-        cc (number, 127);
-        cc (number, 0);
-    }
-    void sweep (int number, int from, int to)
-    {
-        for (int v = from; v != to; v += from < to ? 1 : -1)
-            cc (number, v);
-        cc (number, to);
-    }
-
-    MainComponent& window;
-    double now = 1000.0;
-};
 
 void testMidi()
 {
@@ -929,7 +1077,7 @@ void testPresetsFromBeforeSuperFreeze()
                                   "<VALUE id=\"order\" value=\"gate fuzz sustain octave overdrive amp modulation freeze delay reverb\"/></PRESET></PRESETS>");
     MainComponent window (settings, nullptr);
     using Unit = rack::Engine::Unit;
-    const auto order = window.engine.order();
+    const auto order = window.engine.board();
     check (order[1] == Unit::fuzz && order[6] == Unit::modulation && order[7] == Unit::superFreeze, "a board from an older version gets the new pedal");
     check (window.presetChoice.getText() == "Mine", "and an older preset doesn't count as edited");
 }
@@ -938,16 +1086,6 @@ void testPresets()
 {
     juce::TemporaryFile file;
     juce::PropertiesFile settings (file.getFile(), {});
-    const auto choose = [] (MainComponent& w, const juce::String& name)
-    {
-        for (int i = 0; i < w.presetChoice.getNumItems(); ++i)
-            if (w.presetChoice.getItemText (i) == name)
-            {
-                w.presetChoice.setSelectedId (w.presetChoice.getItemId (i), juce::sendNotificationSync);
-                return true;
-            }
-        return false;
-    };
     {
         MainComponent window (settings, nullptr);
         auto& engine = window.engine;
@@ -969,9 +1107,9 @@ void testPresets()
 
         choose (window, "Doom");
         engine.fuzzTone = 2.0f;
-        auto order = engine.order();
-        std::swap (order[2], order[4]);
-        engine.setOrder (order);
+        auto order = engine.board();
+        std::swap (order[1], order[2]);
+        engine.setBoard (order);
         for (int i = 0; i < 12; ++i)
             window.refresh();
         check (window.presetChoice.getText() == "Doom (edited)", "a change shows");
@@ -982,7 +1120,7 @@ void testPresets()
     MainComponent window (settings, nullptr);
     check (window.presetChoice.getText() == "Drone", "the last preset is remembered");
     check (choose (window, "Funeral <&>") && juce::exactlyEqual (window.engine.fuzzTone.load(), 2.0f)
-               && window.engine.order()[2] == rack::Engine::Unit::fuzz && window.engine.octaveOn.load(),
+               && window.engine.board()[1] == rack::Engine::Unit::fuzz && window.engine.octaveOn.load(),
            "your own preset comes back with its order");
     window.presets.remove ("Funeral <&>");
     check (! window.presets.has ("Funeral <&>") && juce::exactlyEqual (window.engine.fuzzTone.load(), 2.0f), "deleting a preset keeps the sound");
@@ -1051,6 +1189,7 @@ int main (int argc, char* argv[])
     testSteam();
     testRearranging();
     testBuildingABoard();
+    testTwoOfAKind();
     testBoardsFrom090();
     testBoardsFrom011();
     testTempoStrip();

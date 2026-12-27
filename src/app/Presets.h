@@ -40,7 +40,7 @@ public:
     /** What's on the board in the order of the signal, and how many of those are in the upper row. */
     struct Board
     {
-        std::vector<rack::Engine::Unit> units;
+        rack::Engine::Items units;
         size_t inUpperRow = 0;
     };
     Board board() const { return { engine.board(), inUpperRow }; }

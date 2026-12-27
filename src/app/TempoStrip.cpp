@@ -126,14 +126,19 @@ void TempoStrip::tapAt (double time)
     engine.setBeat (taps++);
 }
 
+bool TempoStrip::hasLayers() const
+{
+    return engine.superLayers.load() + engine.second.superLayers.load() + engine.freezeLayers.load() + engine.second.freezeLayers.load() > 0;
+}
+
 void TempoStrip::show()
 {
     syncAll.setToggleState (allSynced(), juce::dontSendNotification);
     const auto beat = static_cast<int> (engine.tempo().beat);
-    const auto hasLayers = engine.superLayers.load() > 0 || engine.freezeLayers.load() > 0;
+    const auto isHolding = hasLayers();
     if (std::exchange (shownBeat, beat) != beat)
         repaint (count);
-    if (std::exchange (hadLayers, hasLayers) || hasLayers)
+    if (std::exchange (hadLayers, isHolding) || isHolding)
         repaint (layers);
 }
 
@@ -190,7 +195,10 @@ void TempoStrip::paintLayers (juce::Graphics& g) const
     };
 
     auto area = layers;
-    const auto frozen = engine.freezeLayers.load();
+    // With two freeze pedals on, all their layers and the one that has been on for longest
+    const auto frozen = engine.freezeLayers.load() + engine.second.freezeLayers.load();
+    const auto secondIsOlder = engine.second.freezeLayers.load() > 0 && (engine.freezeLayers.load() == 0 || engine.second.freezeSeconds.load() > engine.freezeSeconds.load());
+    const auto& oldest = engine.controls (secondIsOlder ? 1 : 0);
     const auto left = area.removeFromLeft (80);
     g.setFont (label (14.5f));
     g.setColour (frozen > 0 ? ice : dim.withAlpha (0.7f));
@@ -199,12 +207,12 @@ void TempoStrip::paintLayers (juce::Graphics& g) const
     {
         g.drawText (juce::String (frozen) + (frozen == 1 ? " layer" : " layers"), left.withTrimmedTop (18).withHeight (17), juce::Justification::left);
         g.setColour (text);
-        g.drawText (length (engine.freezeSeconds.load(), engine.freezeTiming.synced.load()), left.withTrimmedTop (36).withHeight (17), juce::Justification::left);
+        g.drawText (length (oldest.freezeSeconds.load(), oldest.freezeTiming.synced.load()), left.withTrimmedTop (36).withHeight (17), juce::Justification::left);
     }
     else
         g.drawText ("holds nothing", left.withTrimmedTop (18).withHeight (17), juce::Justification::left);
 
-    if (engine.superLayers.load() == 0)
+    if (engine.superLayers.load() + engine.second.superLayers.load() == 0)
     {
         g.setColour (dim);
         g.setFont (label (14.5f));
@@ -213,13 +221,39 @@ void TempoStrip::paintLayers (juce::Graphics& g) const
     }
 
     // The super freeze: full strength in light blue, then the fade, with the time that's left
-    const auto inBars = engine.superHoldTiming.synced.load();
-    auto longest = engine.superHoldTiming.seconds (tempo) + engine.superFadeTiming.seconds (tempo);
-    const auto rowHeight = area.getHeight() / 4;
-    for (int i = 0; i < static_cast<int> (engine.superLayersLeft.size()); ++i)
+    struct Layer
     {
-        const auto& layer = engine.superLayersLeft[static_cast<size_t> (i)];
-        const auto hold = layer.hold.load(), fade = layer.fade.load();
+        float hold = 0.0f, fade = 0.0f, wholeFade = 0.0f;
+        bool inBars = false;
+    };
+    std::array<Layer, rack::SuperFreeze::mostLayers> shown;
+    auto longest = 0.0f;
+    for (int copy = 0; copy < rack::Engine::numCopies; ++copy)
+    {
+        const auto& c = engine.controls (copy);
+        if (c.superLayers.load() == 0)
+            continue;
+        const auto wholeFade = c.superFadeTiming.seconds (tempo);
+        longest = juce::jmax (longest, c.superHoldTiming.seconds (tempo) + wholeFade);
+        for (size_t i = 0; i < shown.size(); ++i)
+        {
+            const Layer layer { c.superLayersLeft[i].hold.load(), c.superLayersLeft[i].fade.load(), wholeFade, c.superHoldTiming.synced.load() };
+            if (layer.hold + layer.fade <= 0.0f)
+                continue;
+            // Those of a second pedal start halfway, and take what's free. Beyond eight there's no room.
+            const auto start = i + (copy == 0 ? 0 : shown.size() / 2);
+            for (size_t j = 0; j < shown.size(); ++j)
+                if (auto& place = shown[(start + j) % shown.size()]; place.hold + place.fade <= 0.0f)
+                {
+                    place = layer;
+                    break;
+                }
+        }
+    }
+    const auto rowHeight = area.getHeight() / 4;
+    for (int i = 0; i < static_cast<int> (shown.size()); ++i)
+    {
+        const auto [hold, fade, wholeFade, inBars] = shown[static_cast<size_t> (i)];
         const auto column = area.getWidth() / 2;
         const auto cell = juce::Rectangle<int> (area.getX() + (i / 4) * column, area.getY() + (i % 4) * rowHeight, column, rowHeight).reduced (3, 1).toFloat();
         const auto track = cell.withTrimmedRight (46.0f);
@@ -233,7 +267,7 @@ void TempoStrip::paintLayers (juce::Graphics& g) const
         bar.startNewSubPath (track.getBottomLeft());
         bar.lineTo (track.getTopLeft());
         const auto end = track.getX() + hold * perSecond;
-        const auto start = juce::jlimit (0.15f, 1.0f, fade / juce::jmax (0.1f, engine.superFadeTiming.seconds (tempo))); // a fade that's under way has lost height
+        const auto start = juce::jlimit (0.15f, 1.0f, fade / juce::jmax (0.1f, wholeFade)); // a fade that's under way has lost height
         bar.lineTo (end, track.getBottom() - track.getHeight() * (hold > 0.0f ? 1.0f : start));
         bar.lineTo (end + fade * perSecond, track.getBottom());
         bar.closeSubPath();
