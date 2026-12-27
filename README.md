@@ -8,7 +8,7 @@ A guitar pedal board for Windows, for practising doom, atmospheric black metal a
 
 Get the file ending in `windows-x64.zip`, extract it, and open **Guitar Rack.exe**. There's nothing to install. The app isn't signed, so Windows may say that it protected your PC: choose **More info**, then **Run anyway**. Then see [Setting up](#setting-up).
 
-Version 0.14.1 has these, in the order the signal usually passes through them:
+Version 0.15.0 has these, in the order the signal usually passes through them:
 
 | Pedal | What it does |
 | --- | --- |
@@ -118,6 +118,19 @@ Double-click a knob to reset it.
 
 Press **Record**, play, and press it again to stop. Each recording is saved as two WAV files in `Music\Guitar Rack`: the sound with the pedals in stereo, and your guitar on its own (ending in `dry`). Mute and the output level don't affect either. **Open folder** shows the latest one.
 
+## Updates
+
+When the app starts it asks GitHub whether there's a newer version. If there is, the **Updates** button at the top turns red and shows its number. Click it, then **Update and restart**: the app downloads the new version, puts it in place of this one and opens again. Your settings, presets and MIDI mappings stay. It never updates by itself, and not during a recording.
+
+![The update panel, with a newer version to get](docs/screenshots/update.jpg)
+
+- **To switch the check off,** click **Updates**, then **Check at start: on**. You can still look with **Check now**.
+- **What's sent:** an ordinary request to GitHub, which sees your IP address as it does when you visit its website. Nothing about you, your guitar or your settings goes along.
+- **How it knows the download is genuine:** it only downloads from this repository, over a secure connection, and the file has to match the SHA-256 fingerprint that GitHub publishes with the release. That makes an update as trustworthy as a download from the releases page. There's no separate signature, so it relies on the repository being in the right hands.
+- **If it can't replace the app,** for example in a folder you can't write to, the version you have stays as it is and **Download page** takes you to the zip.
+
+Versions before 0.15.0 can't do this, so get the zip once more if you have one of those.
+
 ## Building
 
 You need Visual Studio with the C++ workload, and CMake 3.22 or later. JUCE is downloaded for you.
@@ -135,7 +148,7 @@ cmake --build build-dsp
 ctest --test-dir build-dsp
 ```
 
-`app_tests` runs the real window against simulated soundcards and a simulated MIDI controller.
+`app_tests` runs the real window against simulated soundcards, a simulated MIDI controller and simulated updates. `update_tests` has the real app replaced while it's running, and needs Windows and the internet.
 
 ## Licence
 

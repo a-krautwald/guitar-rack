@@ -3,6 +3,8 @@
 class GuitarRackApplication final : public juce::JUCEApplication
 {
 public:
+    GuitarRackApplication() { Updater::waitForPreviousVersion (getCommandLineParameterArray()); }
+
     const juce::String getApplicationName() override    { return JUCE_APPLICATION_NAME_STRING; }
     const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override          { return false; }
@@ -30,6 +32,8 @@ public:
         juce::Logger::setCurrentLogger (nullptr);
         logger.reset();
         settings.reset();
+        if (newVersion != juce::File())
+            Updater::startNewVersion (newVersion);
     }
 
     void systemRequestedQuit() override { quit(); }
@@ -51,6 +55,11 @@ private:
                                                  { if (safe != nullptr) safe->setBorderless (on); });
             };
             component->onQuit = [] { getInstance()->systemRequestedQuit(); };
+            component->onRestart = [] (const juce::File& updated)
+            {
+                static_cast<GuitarRackApplication*> (getInstance())->newVersion = updated;
+                getInstance()->systemRequestedQuit();
+            };
 
             setTitleBarHeight (0);
             setDropShadowEnabled (false);
@@ -65,6 +74,10 @@ private:
             setBorderless (settings.getBoolValue ("fullScreen", true));
             setVisible (true);
             component->grabKeyboardFocus();
+
+            component->updater.removePreviousVersion(); // this one works
+            if (component->checksForUpdates())
+                component->updater.check();
         }
 
         ~MainWindow() override
@@ -112,6 +125,7 @@ private:
     std::unique_ptr<juce::PropertiesFile> settings;
     std::unique_ptr<juce::FileLogger> logger;
     std::unique_ptr<MainWindow> window;
+    juce::File newVersion; // to start once this one has closed
 };
 
 START_JUCE_APPLICATION (GuitarRackApplication)

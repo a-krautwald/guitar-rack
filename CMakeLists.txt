@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-project(GuitarRack VERSION 0.14.1 LANGUAGES C CXX)
+project(GuitarRack VERSION 0.15.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,11 +33,12 @@ if(GUITAR_RACK_BUILD_APP)
         assets/fonts/BarlowCondensed-SemiBold.ttf
         assets/fonts/NewRocker-Regular.ttf
         assets/fonts/PermanentMarker-Regular.ttf)
-    add_library(rack_app STATIC src/app/MainComponent.cpp src/app/MidiMap.cpp src/app/MidiMapper.cpp src/app/Look.cpp src/app/Presets.cpp src/app/TempoStrip.cpp)
+    add_library(rack_app STATIC src/app/MainComponent.cpp src/app/MidiMap.cpp src/app/MidiMapper.cpp src/app/Look.cpp src/app/Presets.cpp src/app/TempoStrip.cpp src/app/UpdatePanel.cpp src/app/Updater.cpp)
     target_link_libraries(rack_app
         PRIVATE
             rack_fonts
             juce::juce_audio_utils
+            juce::juce_cryptography
             juce::juce_gui_extra
         PUBLIC
             juce::juce_recommended_config_flags
@@ -70,6 +71,11 @@ if(GUITAR_RACK_BUILD_APP)
     target_sources(app_tests PRIVATE tests/app_tests.cpp)
     target_link_libraries(app_tests PRIVATE rack_app)
     add_test(NAME app_tests COMMAND app_tests)
+
+    # Has the real app replaced while it's running, by a package as it's published.
+    juce_add_console_app(update_tests)
+    target_sources(update_tests PRIVATE tests/update_tests.cpp)
+    target_link_libraries(update_tests PRIVATE rack_app)
 
     # Renders the window to a PNG with a synthetic guitar signal running through it.
     juce_add_console_app(ui_snapshot)

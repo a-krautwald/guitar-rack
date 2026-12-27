@@ -746,7 +746,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     status.setColour (juce::Label::textColourId, dim);
     status.setJustificationType (juce::Justification::centredRight);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &mapMidi, &audioSettings, &fullScreen, &record, &openRecordings, &inputChoice, &outputChoice, &inputMeter,
+    for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &updates, &mapMidi, &audioSettings, &fullScreen, &record, &openRecordings, &inputChoice, &outputChoice, &inputMeter,
                                                              &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &tempoStrip, &presetChoice, &savePresetButton })
         addAndMakeVisible (c);
     for (int copy = 0; copy < rack::Engine::numCopies; ++copy)
@@ -796,6 +796,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     addChildComponent (noticeAction);
     addChildComponent (quit);
     addChildComponent (midiMapper);
+    addChildComponent (updatePanel);
 
     addMidiTargets();
     mapMidi.setTooltip ("Use a MIDI controller for the knobs and switches");
@@ -811,6 +812,22 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
         midiMapper.showControllers (midiPorts.connected(), midiPorts.unavailable());
     };
     sendMidi = [this] (const juce::String& device, const juce::MidiMessage& m) { midiPorts.send (device, m); };
+
+    updates.setTooltip ("See whether there's a newer version");
+    updates.onClick = [this] { setShowingUpdates (true); };
+    updatePanel.onCheck = [this] { updater.check(); };
+    updatePanel.onInstall = [this]
+    {
+        restartWhenInstalled = true;
+        updater.install();
+    };
+    updatePanel.onRestart = [this] { if (onRestart) onRestart (updater.app); };
+    updatePanel.onToggleChecks = [this]
+    {
+        settings.setValue ("checkForUpdates", ! checksForUpdates());
+        settings.saveIfNeeded();
+    };
+    updatePanel.onClose = [this] { setShowingUpdates (false); };
 
     notice.setFont (look::label (17.0f));
     notice.setColour (juce::Label::textColourId, amber);
@@ -996,11 +1013,12 @@ void MainComponent::resized()
     fullScreen.setBounds (getWidth() - (isFullScreen ? 172 : 106), 16, 90, 28);
     audioSettings.setBounds (fullScreen.getX() - 126, 16, 120, 28);
     mapMidi.setBounds (audioSettings.getX() - 96, 16, 90, 28);
-    noticeAction.setBounds (mapMidi.getX() - 136, 16, 130, 28);
+    updates.setBounds (mapMidi.getX() - 96, 16, 90, 28);
+    noticeAction.setBounds (updates.getX() - 136, 16, 130, 28);
     presetChoice.setBounds (182, 16, 270, 28);
     savePresetButton.setBounds (460, 16, 70, 28);
     notice.setBounds (544, 10, noticeAction.getX() - 550, 40);
-    status.setBounds (544, 16, mapMidi.getX() - 556, 28);
+    status.setBounds (544, 16, updates.getX() - 556, 28);
     record.setBounds (outputStrip.getX(), 842, outputStrip.getWidth(), 25);
     openRecordings.setBounds (outputStrip.getX(), 871, outputStrip.getWidth(), 25);
 
@@ -1020,6 +1038,7 @@ void MainComponent::resized()
     tempoStrip.setBounds (tempoArea);
     layOutPedals (false);
     midiMapper.setBounds (getLocalBounds());
+    updatePanel.setBounds (getLocalBounds());
 }
 
 //==============================================================================
@@ -1395,6 +1414,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         onFullScreen (! isFullScreen);
         return true;
     }
+    if (key == juce::KeyPress::escapeKey && updatePanel.isVisible())
+    {
+        setShowingUpdates (false);
+        return true;
+    }
     if (key == juce::KeyPress::escapeKey && isFullScreen && onFullScreen && ! midiMapper.isVisible())
     {
         onFullScreen (false);
@@ -1571,6 +1595,38 @@ void MainComponent::midiArrived (const juce::String& device, const juce::MidiMes
         midiHintTicks = 0;
 }
 
+void MainComponent::setShowingUpdates (bool on)
+{
+    if (updatePanel.isVisible() == on)
+        return;
+    refreshUpdates();
+    updatePanel.setVisible (on);
+    if (on)
+        updatePanel.toFront (false);
+    if (isShowing())
+        (on ? static_cast<juce::Component&> (updatePanel.close) : *this).grabKeyboardFocus();
+}
+
+void MainComponent::refreshUpdates()
+{
+    const auto s = updater.status();
+    const auto isNew = s.release.version.isNotEmpty();
+    updates.setButtonText (isNew ? "Get " + s.release.version : juce::String ("Updates"));
+    updates.setToggleState (isNew, juce::dontSendNotification);
+    updatePanel.show (s, checksForUpdates(), recorder.isRecording());
+
+    if (std::exchange (loggedUpdate, s.state) != s.state)
+    {
+        if (s.state == Updater::State::failed)
+            log ("Update: " + s.error);
+        else if (s.state == Updater::State::available || s.state == Updater::State::installed)
+            log ("Update: " + s.release.version + (s.state == Updater::State::installed ? " is in place" : " is available"));
+    }
+
+    if (s.state == Updater::State::installed && std::exchange (restartWhenInstalled, false) && ! recorder.isRecording())
+        updatePanel.onRestart();
+}
+
 void MainComponent::setFullScreen (bool nowFullScreen)
 {
     isFullScreen = nowFullScreen;
@@ -1720,6 +1776,7 @@ void MainComponent::refresh()
 
     updateRecording();
     updateNotice();
+    refreshUpdates();
 }
 
 void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
