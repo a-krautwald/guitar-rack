@@ -714,7 +714,7 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     status.setColour (juce::Label::textColourId, dim);
     status.setJustificationType (juce::Justification::centredRight);
 
-    for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &audioSettings, &fullScreen, &record, &openRecordings, &inputChoice, &outputChoice, &inputMeter,
+    for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &mapMidi, &audioSettings, &fullScreen, &record, &openRecordings, &inputChoice, &outputChoice, &inputMeter,
                                                              &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &tempoStrip, &presetChoice, &savePresetButton })
         addAndMakeVisible (c);
     for (auto* p : units)
@@ -757,6 +757,22 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     addAndMakeVisible (steam);
     addChildComponent (noticeAction);
     addChildComponent (quit);
+    addChildComponent (midiMapper);
+
+    addMidiTargets();
+    mapMidi.setTooltip ("Use a MIDI controller for the knobs and switches");
+    mapMidi.onClick = [this] { setMapping (true); };
+    midiMapper.onDone = [this] { setMapping (false); };
+    midiMapper.onChange = [this] { midiChanged(); };
+    midiPorts.onMessage = [this] (const juce::String& device, const juce::MidiMessage& m) { midiArrived (device, m, juce::Time::getMillisecondCounterHiRes()); };
+    midiPorts.onChange = [this]
+    {
+        log ("MIDI controllers: " + (midiPorts.connected().isEmpty() ? juce::String ("none") : midiPorts.connected().joinIntoString (", "))
+             + (midiPorts.unavailable().isEmpty() ? juce::String() : ". Didn't open: " + midiPorts.unavailable().joinIntoString (", ")));
+        midi.resendLights();
+        midiMapper.showControllers (midiPorts.connected(), midiPorts.unavailable());
+    };
+    sendMidi = [this] (const juce::String& device, const juce::MidiMessage& m) { midiPorts.send (device, m); };
 
     notice.setFont (look::label (17.0f));
     notice.setColour (juce::Label::textColourId, amber);
@@ -939,11 +955,12 @@ void MainComponent::resized()
     quit.setBounds (getWidth() - 76, 16, 60, 28);
     fullScreen.setBounds (getWidth() - (isFullScreen ? 172 : 106), 16, 90, 28);
     audioSettings.setBounds (fullScreen.getX() - 126, 16, 120, 28);
-    noticeAction.setBounds (audioSettings.getX() - 136, 16, 130, 28);
+    mapMidi.setBounds (audioSettings.getX() - 96, 16, 90, 28);
+    noticeAction.setBounds (mapMidi.getX() - 136, 16, 130, 28);
     presetChoice.setBounds (182, 16, 270, 28);
     savePresetButton.setBounds (460, 16, 70, 28);
     notice.setBounds (544, 10, noticeAction.getX() - 550, 40);
-    status.setBounds (544, 16, audioSettings.getX() - 556, 28);
+    status.setBounds (544, 16, mapMidi.getX() - 556, 28);
     record.setBounds (outputStrip.getX(), 842, outputStrip.getWidth(), 25);
     openRecordings.setBounds (outputStrip.getX(), 871, outputStrip.getWidth(), 25);
 
@@ -962,6 +979,7 @@ void MainComponent::resized()
     tunerPedal.setBounds (tunerArea);
     tempoStrip.setBounds (tempoArea);
     layOutPedals (false);
+    midiMapper.setBounds (getLocalBounds());
 }
 
 //==============================================================================
@@ -1296,9 +1314,18 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         onFullScreen (! isFullScreen);
         return true;
     }
-    if (key == juce::KeyPress::escapeKey && isFullScreen && onFullScreen)
+    if (key == juce::KeyPress::escapeKey && isFullScreen && onFullScreen && ! midiMapper.isVisible())
     {
         onFullScreen (false);
+        return true;
+    }
+
+    if (midiMapper.isVisible())
+    {
+        if (key == juce::KeyPress::escapeKey)
+            setMapping (false);
+        else if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey)
+            midiMapper.removeChosen();
         return true;
     }
 
@@ -1352,6 +1379,103 @@ void MainComponent::addToFreeze()
         engine.addToFreeze();
     else
         freezePedal.footswitch->setToggleState (true, juce::sendNotification);
+}
+
+//==============================================================================
+/** Everything a MIDI controller can move. The ids are kept in the settings, so they mustn't change. */
+void MainComponent::addMidiTargets()
+{
+    const auto always = [] { return true; };
+    const auto addKnob = [this] (Knob& k, const juce::String& name, std::function<bool()> isInUse, bool canJumpToFull = true)
+    {
+        midi.targets.push_back ({ k.id(), name + k.slider.getTitle().toLowerCase(), &k, std::move (isInUse), &k.slider, {}, {}, canJumpToFull });
+    };
+    const auto addSwitch = [this] (const juce::String& id, const juce::String& name, juce::Button& b, std::function<bool()> isInUse)
+    {
+        midi.targets.push_back ({ id, name, &b, std::move (isInUse), nullptr,
+                                  [&b] { b.setToggleState (! b.getToggleState(), juce::sendNotification); }, [&b] { return b.getToggleState(); } });
+    };
+    const auto addAction = [this] (const juce::String& id, const juce::String& name, juce::Component& c, std::function<bool()> isInUse, std::function<void()> act)
+    {
+        midi.targets.push_back ({ id, name, &c, std::move (isInUse), nullptr, std::move (act), {} });
+    };
+
+    for (auto* p : units)
+    {
+        const auto isInUse = [this, p] { return isOnBoard (*p); };
+        for (auto& k : p->knobs)
+            addKnob (*k, p->getName() + " ", isInUse);
+        if (p != &ampPanel)
+        {
+            auto& pedal = static_cast<Pedal&> (*p);
+            if (pedal.footswitch != nullptr)
+                addSwitch (pedal.footswitch->id(), p->getName(), *pedal.footswitch, isInUse);
+        }
+    }
+    addSwitch (ampPanel.ampSwitch.id(), "Amp", ampPanel.ampSwitch, [this] { return isOnBoard (ampPanel); });
+    addSwitch (ampPanel.cabinetSwitch.id(), "Cabinet", ampPanel.cabinetSwitch, [this] { return isOnBoard (ampPanel); });
+    addAction ("freezeAdd", "Freeze add", freezePedal.stomp (0), [this] { return isOnBoard (freezePedal); }, [this] { addToFreeze(); });
+    addAction ("superFreezeTrigger", "Super freeze", superFreezePedal.stomp (0), [this] { return isOnBoard (superFreezePedal); }, [this] { engine.triggerSuperFreeze(); });
+    addAction ("superFreezeClear", "Super freeze clear", superFreezePedal.stomp (1), [this] { return isOnBoard (superFreezePedal); }, [this] { engine.clearSuperFreeze(); });
+
+    addKnob (inputTrim, "Input ", always);
+    addKnob (outputLevel, "Output ", always, false);
+    addSwitch ("muted", "Mute", mute, always);
+    addSwitch (tunerPedal.footswitch.id(), "Tuner", tunerPedal.footswitch, always);
+    addAction ("tapTempo", "Tap tempo", tempoStrip.tapButton(), always, [this] { tempoStrip.tapAt (juce::Time::getMillisecondCounterHiRes()); });
+    addAction ("record", "Record", record, always, [this] { toggleRecording(); });
+}
+
+void MainComponent::setMapping (bool on)
+{
+    if (midiMapper.isVisible() == on)
+        return;
+    midiMapper.setVisible (on);
+    if (on)
+    {
+        midiMapper.toFront (false);
+        midiMapper.begin();
+    }
+    else
+        midi.learn ({});
+    openControllers();
+    midiMapper.showControllers (midiPorts.connected(), midiPorts.unavailable());
+    if (isShowing())
+        (on ? static_cast<juce::Component&> (midiMapper.done) : *this).grabKeyboardFocus();
+}
+
+/** All of them while mapping, and otherwise only those that move something. */
+void MainComponent::openControllers()
+{
+    juce::StringArray names;
+    for (const auto& m : midi.all())
+        names.addIfNotAlreadyThere (m.source.device);
+    midiPorts.use (midiMapper.isVisible(), names, midi.sendLights);
+}
+
+void MainComponent::midiChanged()
+{
+    settings.setValue ("midi", midi.toXml().get());
+    openControllers();
+}
+
+void MainComponent::midiArrived (const juce::String& device, const juce::MidiMessage& m, double now)
+{
+    const auto event = MidiEvent::read (device, m);
+    if (! event)
+        return;
+    const auto isLearning = midi.learning().isNotEmpty();
+    if (midiMapper.isVisible())
+        midiMapper.hear (*event, now);
+    if (isLearning)
+        return;
+    if (const auto* waiting = midi.handle (*event, now))
+    {
+        midiHint = waiting->name + ": keep turning until the knob reaches the one on the screen";
+        midiHintTicks = 45;
+    }
+    else
+        midiHintTicks = 0;
 }
 
 void MainComponent::setFullScreen (bool nowFullScreen)
@@ -1482,6 +1606,12 @@ void MainComponent::refresh()
         if (presets.current().isNotEmpty())
             presetChoice.setText (presets.current() + (presets.isEdited() ? " (edited)" : ""), juce::dontSendNotification);
     }
+
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (midiMapper.isVisible())
+        midiMapper.refresh (now);
+    midi.updateLights (now, sendMidi);
+    midiHintTicks = juce::jmax (0, midiHintTicks - 1);
 
     updateRecording();
     updateNotice();
@@ -1879,6 +2009,12 @@ void MainComponent::updateNotice()
         shownNotice = Notice::none;
     }
 
+    if (midiHintTicks > 0)
+    {
+        message = midiHint;
+        action = {};
+    }
+
     notice.setText (message, juce::dontSendNotification);
     status.setVisible (message.isEmpty()); // they share a place
     noticeAction.setButtonText (action);
@@ -1926,6 +2062,8 @@ void MainComponent::loadSettings()
     updatePresets();
     mute.setToggleState (engine.muted.load(), juce::sendNotificationSync);
     inputIndex = settings.getIntValue ("input", 0);
+    midi.load (settings.getXmlValue ("midi").get());
+    openControllers();
 }
 
 void MainComponent::saveSettings()

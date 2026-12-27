@@ -17,6 +17,7 @@ public:
     /** Two taps or more set the tempo, and the first one starts a new bar. The time is in milliseconds. */
     void tapAt (double time);
     void changeTempo (float byBpm);
+    juce::Component& tapButton() { return tap; }
 
     /** Drag it up or down, use the mouse wheel, or double-click to type. */
     class Number final : public juce::Label
