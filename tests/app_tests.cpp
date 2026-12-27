@@ -1,5 +1,7 @@
 #include "app/MainComponent.h"
 
+#include <juce_cryptography/juce_cryptography.h>
+
 #include <cstdio>
 
 /** Runs the real window against simulated soundcards: first-run choices, output routing and recovery. */
@@ -1178,6 +1180,201 @@ void testScaling()
     check (view.getLocalArea (inner, inner->getLocalBounds()) == juce::Rectangle<int> (0, 60, 1920, 1080), "the layout fills a 16:10 screen, centred");
 }
 
+/** GitHub's answer about a release, with this download in it. */
+juce::String answerFor (const juce::String& version, const juce::MemoryBlock& zip)
+{
+    return R"({"tag_name": "v)" + version + R"(", "assets": [{"name": "notes.txt", "size": 1}, {"name": "GuitarRack-)" + version
+           + R"(-windows-x64.zip", "size": )" + juce::String (zip.getSize()) + R"(, "digest": "sha256:)" + juce::SHA256 (zip).toHexString() + R"("}]})";
+}
+
+juce::MemoryBlock zipWith (const juce::StringPairArray& files)
+{
+    juce::ZipFile::Builder builder;
+    for (const auto& name : files.getAllKeys())
+        builder.addEntry (std::make_unique<juce::MemoryInputStream> (files[name].toRawUTF8(), files[name].getNumBytesAsUTF8(), true), 9, name, {});
+    juce::MemoryBlock zip;
+    juce::MemoryOutputStream out (zip, false);
+    builder.writeToStream (out, nullptr);
+    out.flush();
+    return zip;
+}
+
+void testReadingReleases()
+{
+    const juce::MemoryBlock zip ("abc", 3);
+    const auto good = answerFor ("0.16.0", zip);
+    const auto release = Updater::read (good);
+    check (release && release->version == "0.16.0" && release->size == 3 && Updater::verify (*release, zip).wasOk(), "a release is understood");
+    check (release && release->zipUrl() == "https://github.com/a-krautwald/guitar-rack/releases/download/v0.16.0/GuitarRack-0.16.0-windows-x64.zip", "and where its download is");
+    check (release && Updater::verify (*release, juce::MemoryBlock ("abd", 3)).failed() && Updater::verify (*release, juce::MemoryBlock ("ab", 2)).failed(),
+           "a changed or shorter download isn't accepted");
+    for (const auto& bad : { juce::String(), juce::String ("<html>"), juce::String ("[]"), juce::String (R"({"message": "Not Found"})"), good.replace ("v0.16.0", "0.16.0"),
+                             good.replace ("v0.16.0", "v0.16"), good.replace ("v0.16.0", "v0.16.0/../../evil"), good.replace ("sha256:", "md5:"),
+                             good.replace ("sha256:", "sha256:00"), good.replace ("windows-x64", "linux"), good.replace ("\"size\": 3", "\"size\": -3") })
+        check (! Updater::read (bad), ("not a release: " + bad.substring (0, 50)).toRawUTF8());
+
+    check (Updater::isNewer ("0.15.1", "0.15.0") && Updater::isNewer ("0.16.0", "0.15.9") && Updater::isNewer ("0.100.0", "0.99.0") && Updater::isNewer ("1.0.0", "0.99.9"), "newer versions are newer");
+    check (! Updater::isNewer ("0.15.0", "0.15.0") && ! Updater::isNewer ("0.14.9", "0.15.0") && ! Updater::isNewer ("0.9.0", "0.10.0") && ! Updater::isNewer ("x", "0.1.0"), "the same and older ones aren't");
+}
+
+void testUpdating()
+{
+    const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("rack-update", "");
+    folder.getChildFile ("third-party").createDirectory();
+    const auto app = folder.getChildFile ("Rack renamed.exe"), readme = folder.getChildFile ("README.md"), own = folder.getChildFile ("my notes.txt");
+    const auto previous = Updater::previousVersionOf (app);
+    app.replaceWithText ("MZ old");
+    readme.replaceWithText ("old");
+    own.replaceWithText ("mine");
+
+    juce::StringPairArray files;
+    files.set ("Guitar Rack.exe", "MZ new");
+    files.set ("README.md", "new");
+    files.set ("third-party/zlib.txt", "licence");
+    files.set ("../rack-outside.txt", "outside");
+    const auto zip = zipWith (files);
+
+    Session s;
+    auto& w = s.window;
+    enum class Web { fine, offline, tampered, cutOff } web = Web::offline;
+    int answers = 0;
+    juce::String latest = "99.0.0";
+    std::atomic<bool> hold { false };
+    w.updater.app = app;
+    w.updater.fetch = [&] (const juce::String& url, juce::MemoryBlock& result, juce::int64 limit, const Updater::Progress& progress)
+    {
+        ++answers;
+        if (web == Web::offline)
+            return juce::Result::fail ("Offline.");
+        if (url == Updater::latestUrl())
+        {
+            const auto answer = answerFor (latest, zip);
+            result.append (answer.toRawUTF8(), answer.getNumBytesAsUTF8());
+            return juce::Result::ok();
+        }
+        check (url.endsWith ("/v99.0.0/GuitarRack-99.0.0-windows-x64.zip") && limit == static_cast<juce::int64> (zip.getSize()), "the right download is fetched");
+        result = zip;
+        if (web == Web::tampered)
+            result[result.getSize() / 2] ^= 1;
+        if (web == Web::cutOff)
+            result.setSize (result.getSize() / 2);
+        while (hold)
+        {
+            if (! progress (limit / 2))
+                return juce::Result::fail ("Stopped.");
+            juce::Thread::sleep (5);
+        }
+        return juce::Result::ok();
+    };
+    int restarts = 0;
+    w.onRestart = [&] (const juce::File& f) { restarts += f == app ? 1 : 0; };
+    const auto wait = [&]
+    {
+        for (int i = 0; i < 1000; ++i)
+        {
+            const auto state = w.updater.status().state;
+            if (state != Updater::State::checking && state != Updater::State::downloading)
+                break;
+            juce::Thread::sleep (5);
+        }
+        w.refresh();
+    };
+    const auto press = [&] { w.updatePanel.action.onClick(); wait(); };
+
+    w.refresh();
+    check (answers == 0 && w.checksForUpdates(), "the window itself doesn't go online");
+    w.updates.onClick();
+    check (w.updatePanel.isVisible() && w.updatePanel.action.getButtonText() == "Check now", "Updates opens the panel");
+    snapshot (w, "-updates");
+    w.updatePanel.checks.onClick();
+    w.refresh();
+    check (! w.checksForUpdates() && w.updatePanel.checks.getButtonText().endsWith ("off"), "checking can be switched off");
+    w.updatePanel.checks.onClick();
+
+    press();
+    check (w.updatePanel.message.getText() == "Offline." && w.updatePanel.link.isVisible() && w.updates.getButtonText() == "Updates", "being offline is only mentioned in the panel");
+    web = Web::fine;
+    latest = JUCE_APPLICATION_VERSION_STRING;
+    press();
+    check (w.updater.status().state == Updater::State::upToDate && ! w.updates.getToggleState(), "the latest version has nothing to get");
+    latest = "0.1.0";
+    press();
+    check (w.updater.status().state == Updater::State::upToDate, "and never goes back to an older one");
+    latest = "99.0.0";
+    press();
+    check (w.updates.getButtonText() == "Get 99.0.0" && w.updates.getToggleState() && w.updatePanel.action.getButtonText() == "Update and restart", "a newer one is offered");
+    snapshot (w, "-update-available");
+
+    for (auto broken : { Web::offline, Web::tampered, Web::cutOff })
+    {
+        web = broken;
+        press();
+        check (w.updater.status().state == Updater::State::failed && app.loadFileAsString() == "MZ old" && folder.getNumberOfChildFiles (juce::File::findFiles) == 3 && restarts == 0,
+               "a download that failed, was tampered with or was cut off leaves the app alone");
+    }
+    snapshot (w, "-update-failed");
+    check (w.updatePanel.action.getButtonText() == "Try again" && w.updates.getButtonText() == "Get 99.0.0", "and can be tried again");
+
+    web = Web::fine;
+    s.run (0.5);
+    w.record.onClick();
+    w.refresh();
+    check (! w.updatePanel.action.isEnabled(), "there's no updating during a recording");
+    w.record.onClick();
+    w.refresh();
+    check (w.updatePanel.action.isEnabled(), "until it's stopped");
+
+    hold = true;
+    w.updatePanel.action.onClick();
+    juce::Thread::sleep (50);
+    w.refresh();
+    check (! w.updatePanel.action.isEnabled() && w.updater.status().progress > 0.4f, "progress shows while it downloads");
+    snapshot (w, "-update-downloading");
+    w.record.onClick();
+    hold = false;
+    wait();
+    check (restarts == 0 && w.updater.status().state == Updater::State::installed, "a recording that was started meanwhile isn't cut off");
+    w.record.onClick();
+    w.refresh();
+    check (restarts == 0 && w.updatePanel.action.getButtonText() == "Restart now", "and the restart waits to be asked for after it");
+    w.updatePanel.action.onClick();
+    check (restarts == 1, "and then comes");
+    check (app.loadFileAsString() == "MZ new" && previous.loadFileAsString() == "MZ old", "the new version is in place, under the name the app had, and the old one is kept");
+    check (readme.loadFileAsString() == "new" && folder.getChildFile ("third-party/zlib.txt").loadFileAsString() == "licence" && own.loadFileAsString() == "mine",
+           "the licences came along and other files are left alone");
+    check (! folder.getSiblingFile ("rack-outside.txt").exists(), "and nothing is written outside the folder");
+    w.updater.removePreviousVersion();
+    check (! previous.exists() && app.existsAsFile(), "the old version goes once the new one has started");
+    check (w.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey)) && ! w.updatePanel.isVisible(), "Esc closes the panel");
+
+    // On its own, with none of the other files around it
+    const auto alone = folder.getChildFile ("alone");
+    alone.createDirectory();
+    alone.getChildFile ("Guitar Rack.exe").replaceWithText ("MZ old");
+    check (Updater::replace (alone.getChildFile ("Guitar Rack.exe"), zip).wasOk() && alone.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 2,
+           "an app without its licences beside it doesn't get them");
+    files.set ("Guitar Rack.exe", "nonsense");
+    check (Updater::replace (app, zipWith (files)).failed() && app.loadFileAsString() == "MZ new", "a zip without a program in it is refused");
+    check (Updater::replace (app, juce::MemoryBlock ("not a zip", 9)).failed() && app.loadFileAsString() == "MZ new", "and so is something else");
+    check (Updater::replace (folder.getChildFile ("gone/Guitar Rack.exe"), zip).failed(), "a folder that can't be written to is reported");
+    folder.deleteRecursively();
+
+    // Closing the window in the middle of a download
+    hold = true;
+    const auto before = juce::Time::getMillisecondCounter();
+    {
+        Updater updater;
+        updater.app = app;
+        updater.fetch = w.updater.fetch;
+        updater.check();
+        while (updater.status().state != Updater::State::available)
+            juce::Thread::sleep (5);
+        updater.install();
+        juce::Thread::sleep (50);
+    }
+    check (juce::Time::getMillisecondCounter() - before < 2000 && ! app.exists(), "closing the app stops a download");
+}
+
 void testRecovery()
 {
     Session s;
@@ -1212,6 +1409,8 @@ int main (int argc, char* argv[])
     testFussyDriver();
     testUpgradeFromSaved128();
     testRecovery();
+    testReadingReleases();
+    testUpdating();
     testRecording();
     testSettingsAreKept();
     testSteam();

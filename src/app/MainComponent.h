@@ -7,6 +7,8 @@
 #include "Recorder.h"
 #include "Steam.h"
 #include "TempoStrip.h"
+#include "UpdatePanel.h"
+#include "Updater.h"
 #include "dsp/Engine.h"
 #include "dsp/InputWatchdog.h"
 #include "dsp/Tuner.h"
@@ -264,6 +266,7 @@ public:
 
     std::function<void (bool)> onFullScreen;
     std::function<void()> onQuit;
+    std::function<void (const juce::File& newVersion)> onRestart;
     void setFullScreen (bool);
 
     rack::Engine engine;
@@ -287,6 +290,12 @@ public:
     void midiArrived (const juce::String& device, const juce::MidiMessage&, double now);
     /** Sends lights to a controller. Replace it to see what would be sent. */
     std::function<void (const juce::String& device, const juce::MidiMessage&)> sendMidi;
+
+    Updater updater;
+    UpdatePanel updatePanel;
+    juce::TextButton updates { "Updates" };
+    void setShowingUpdates (bool);
+    bool checksForUpdates() const { return settings.getBoolValue ("checkForUpdates", true); }
 
     /** Saves the sound under this name. Returns what's wrong with the name, or nothing. */
     juce::String savePreset (const juce::String& name);
@@ -352,6 +361,7 @@ private:
     void addMidiTargets();
     void midiChanged();
     void openControllers();
+    void refreshUpdates();
     void loadSettings();
     void saveSettings();
 
@@ -407,6 +417,8 @@ private:
     int presetTicks = 0;
     juce::String midiHint;
     int midiHintTicks = 0;
+    bool restartWhenInstalled = false;
+    Updater::State loggedUpdate = Updater::State::idle;
     MidiPorts midiPorts; // the first to go, so that nothing arrives for a window that's closing
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)

@@ -35,7 +35,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build -A x64
       - name: Build
-        run: cmake --build build --config Release --parallel --target GuitarRack dsp_tests app_tests ui_snapshot
+        run: cmake --build build --config Release --parallel --target GuitarRack dsp_tests app_tests update_tests ui_snapshot
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Check that the app starts and stays open
@@ -86,6 +86,12 @@ jobs:
           foreach ($library in 'asio', 'zlib', 'pnglib', 'libwebp', 'jpglib', 'harfbuzz', 'sheenbidi', 'lunasvg', 'plutovg', 'flac', 'ogg', 'vorbis', 'opus', 'VST3_SDK', 'lilv') {
             if (-not ($found.Name -match $library)) { throw "No licence found for $library" }
           }
+      - name: Check that the running app can be replaced by the package
+        shell: pwsh
+        run: |
+          Compress-Archive package/* package.zip
+          & "build/update_tests_artefacts/Release/update_tests.exe" "build/GuitarRack_artefacts/Release/Guitar Rack.exe" package.zip
+          if ($LASTEXITCODE -ne 0) { throw "Updating failed" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.package.outputs.name }}
@@ -117,6 +123,8 @@ jobs:
         run: |
           version=$(sed -nE 's/^project\(GuitarRack VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
           notes="docs/releases/$version.md"
+          # Versions that are already out look for this tag and file name, with Guitar Rack.exe at the top of the zip,
+          # so changing any of them would leave them unable to update.
           name="GuitarRack-$version-windows-x64"
           test -f "download/Guitar Rack.exe"
           if [ ! -f "$notes" ]; then echo "No $notes, so nothing to publish"; exit 0; fi
