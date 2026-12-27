@@ -4,6 +4,10 @@
 
 A guitar pedal board for Windows, for practising doom, atmospheric black metal and drone. Plug a guitar into your soundcard and play.
 
+**[Download Guitar Rack for Windows](https://github.com/a-krautwald/guitar-rack/releases/latest)** (64-bit Windows 10 or later)
+
+Get the file ending in `windows-x64.zip`, extract it, and open **Guitar Rack.exe**. There's nothing to install. The app isn't signed, so Windows may say that it protected your PC: choose **More info**, then **Run anyway**. Then see [Setting up](#setting-up).
+
 Version 0.12.0 has these, in the order the signal usually passes through them:
 
 | Pedal | What it does |
@@ -113,6 +117,6 @@ ctest --test-dir build-dsp
 
 Copyright (C) 2026 Krautwald. Licensed under the [GNU Affero General Public License v3](LICENSE).
 
-It uses [JUCE](https://juce.com) under the AGPLv3 and the Steinberg ASIO headers bundled with JUCE under the GPLv3. The lettering is New Rocker and Barlow Condensed, under the SIL Open Font License, and Permanent Marker, under the Apache License 2.0. Their licences are in `assets/fonts`, and in the `fonts` folder of the download. The artwork is drawn in code, in `src/app/Look.cpp`.
+It uses [JUCE](https://juce.com) under the AGPLv3 and the Steinberg ASIO headers bundled with JUCE under the GPLv3. The lettering is New Rocker and Barlow Condensed, under the SIL Open Font License, and Permanent Marker, under the Apache License 2.0. Their licences are in `assets/fonts`, and in the `fonts` folder of the download. The licences of the libraries that JUCE includes are in its `third-party` folder. The artwork is drawn in code, in `src/app/Look.cpp`.
 
 ASIO is a trademark and software of Steinberg Media Technologies GmbH.
