@@ -8,7 +8,7 @@ A guitar pedal board for Windows, for practising doom, atmospheric black metal a
 
 Get the file ending in `windows-x64.zip`, extract it, and open **Guitar Rack.exe**. There's nothing to install. The app isn't signed, so Windows may say that it protected your PC: choose **More info**, then **Run anyway**. Then see [Setting up](#setting-up).
 
-Version 0.14.0 has these, in the order the signal usually passes through them:
+Version 0.14.1 has these, in the order the signal usually passes through them:
 
 | Pedal | What it does |
 | --- | --- |
