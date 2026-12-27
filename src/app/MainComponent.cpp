@@ -11,7 +11,8 @@ constexpr int rowLeft = 214, rowWidth = 1172, pedalGap = 26; // the gaps show th
 constexpr std::array<int, 2> rowTops { 160, 520 };
 constexpr int cableMargin = 16, betweenRows = 497; // where the cable goes back from the end of the upper row to the start of the lower one
 constexpr int shelfPitch = 105;
-constexpr float widestUnit = 90.0f; // of a pedal with plenty of room, for each knob
+constexpr float widestUnit = 90.0f;    // of a pedal with plenty of room, for each knob
+constexpr float narrowestUnit = 18.5f; // one of everything fits in a row
 const juce::Identifier knobKind { "knobKind" };
 
 void log (const juce::String& message)
@@ -225,7 +226,7 @@ void Knob::resized()
 Footswitch::Footswitch (rack::Switch& p, const juce::String& name, const juce::String& key) : Button (name), parameter (p)
 {
     setClickingTogglesState (true);
-    setTooltip (name + " on or off (" + key + ")");
+    setTooltip (name + " on or off" + (key.isEmpty() ? juce::String() : " (" + key + ")"));
     onStateChange = [this]
     {
         parameter = getToggleState();
@@ -428,7 +429,7 @@ RemoveButton::RemoveButton (const juce::String& pedalName) : Button ("Take " + p
 
 void RemoveButton::paintButton (juce::Graphics& g, bool highlighted, bool) { drawCross (g, getLocalBounds().toFloat().reduced (2.0f), highlighted); }
 
-BoardUnit::BoardUnit (Unit u, const juce::String& name) : Component (name), unit (u), remove (name) { addChildComponent (remove); } // appears with the mouse
+BoardUnit::BoardUnit (rack::Engine::Item i, const juce::String& name) : Component (name), item (i), remove (name) { addChildComponent (remove); } // appears with the mouse
 
 void BoardUnit::letBodyBeDragged()
 {
@@ -462,12 +463,12 @@ void BoardUnit::sync()
 }
 
 //==============================================================================
-Pedal::Pedal (Unit u, const juce::String& name, const juce::String& key, rack::Switch* onOff,
+Pedal::Pedal (rack::Engine::Item i, const juce::String& name, const juce::String& key, rack::Switch* onOff,
               std::initializer_list<rack::Parameter*> parameters)
-    : BoardUnit (u, name), ink (finishFor (u).print.interpolatedWith (finishFor (u).body.getPerceivedBrightness() > 0.5f ? juce::Colours::black : juce::Colours::white, 0.3f))
+    : BoardUnit (i, name), ink (finishFor (i.unit).print.interpolatedWith (finishFor (i.unit).body.getPerceivedBrightness() > 0.5f ? juce::Colours::black : juce::Colours::white, 0.3f))
 {
     for (auto* p : parameters)
-        addAndMakeVisible (*knobs.emplace_back (std::make_unique<Knob> (*p, ink, finishFor (unit).knob)));
+        addAndMakeVisible (*knobs.emplace_back (std::make_unique<Knob> (*p, ink, finishFor (item.unit).knob)));
     if (onOff != nullptr)
     {
         footswitch = std::make_unique<Footswitch> (*onOff, name, key);
@@ -495,7 +496,7 @@ float Pedal::widthNeeded() const { return static_cast<float> (knobs.size()) + (s
 void Pedal::switchOn()
 {
     // A freeze is the exception, since it would grab whatever is playing.
-    if (footswitch != nullptr && unit != Unit::freeze)
+    if (footswitch != nullptr && item.unit != Unit::freeze)
         footswitch->setToggleState (true, juce::sendNotification);
 }
 
@@ -509,23 +510,24 @@ void Pedal::sync()
 void Pedal::paint (juce::Graphics& g)
 {
     const auto on = footswitch == nullptr || footswitch->getToggleState();
-    faces[on ? 1 : 0].draw (g, getLocalBounds(), [this, on] (int width, int height, float scale) { return paintPedal (unit, width, height, scale, on); },
+    faces[on ? 1 : 0].draw (g, getLocalBounds(), [this, on] (int width, int height, float scale) { return paintPedal (item.unit, width, height, scale, on); },
                            isMoving && isMoving());
     if (footswitch != nullptr)
         footswitch->paintGlow (g);
 
-    const auto name = juce::Rectangle<int> (8, 233, getWidth() - 16, 42);
+    const auto margin = juce::jmin (8, getWidth() / 18);
+    const auto name = juce::Rectangle<int> (margin, 233, getWidth() - 2 * margin, 42);
     auto lettering = look::title (38.0f);
     const auto width = juce::GlyphArrangement::getStringWidth (lettering, getName());
     if (width > static_cast<float> (name.getWidth()))
-        lettering = lettering.withHeight (38.0f * juce::jmax (0.35f, 0.96f * static_cast<float> (name.getWidth()) / width));
+        lettering = lettering.withHeight (38.0f * juce::jmax (0.3f, 0.96f * static_cast<float> (name.getWidth()) / width));
     g.setFont (lettering);
     g.setColour (ink.withMultipliedAlpha (on ? 1.0f : 0.75f));
     g.drawText (getName(), name, juce::Justification::centred, false);
 
     const auto below = juce::Point<float> (static_cast<float> (getWidth()) * 0.5f, 288.0f);
     if (on && caption.isNotEmpty())
-        drawTape (g, caption, below, static_cast<float> (getWidth()) - 34.0f, unit == Unit::freeze ? 1.3f : -1.3f);
+        drawTape (g, caption, below, static_cast<float> (getWidth()) - 34.0f, item.unit == Unit::freeze ? 1.3f : -1.3f);
     else if (! on)
     {
         g.setFont (look::label (14.0f));
@@ -558,10 +560,13 @@ void Pedal::resized()
 }
 
 //==============================================================================
-ShelfItem::ShelfItem (BoardUnit& unit) : Button (unit.getName()), item (unit)
+ShelfItem::ShelfItem (Unit u) : Button ({}), unit (u) { setMouseCursor (juce::MouseCursor::DraggingHandCursor); }
+
+void ShelfItem::offer (const BoardUnit& next)
 {
-    setTooltip ("Click to put it on the board, or drag it to where you want it");
-    setMouseCursor (juce::MouseCursor::DraggingHandCursor);
+    setName (next.getName());
+    setButtonText (next.getName());
+    setTooltip ((next.item.copy == 0 ? "Click to put it on the board" : "Click to put a second one on the board") + juce::String (", or drag it to where you want it"));
 }
 
 void ShelfItem::paintButton (juce::Graphics& g, bool highlighted, bool)
@@ -571,7 +576,7 @@ void ShelfItem::paintButton (juce::Graphics& g, bool highlighted, bool)
     picture.draw (g, box, [this] (int width, int height, float scale)
     {
         // The real thing, seen from further away
-        const auto large = item.unit == Unit::amp ? paintAmp (300, pedalHeight, 1.0f, true) : paintPedal (item.unit, 310, pedalHeight - 24, 1.0f, true);
+        const auto large = unit == Unit::amp ? paintAmp (300, pedalHeight, 1.0f, true) : paintPedal (unit, 310, pedalHeight - 24, 1.0f, true);
         juce::Image small (juce::Image::ARGB, juce::roundToInt (static_cast<float> (width) * scale), juce::roundToInt (static_cast<float> (height) * scale), true, juce::SoftwareImageType());
         juce::Graphics s (small);
         s.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
@@ -683,6 +688,39 @@ juce::File MainComponent::defaultRecordingsFolder()
     return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Guitar Rack");
 }
 
+/** One of each pedal. */
+void MainComponent::makePedals (int copy)
+{
+    auto& c = engine.controls (copy);
+    const auto make = [this, copy] (Unit unit, const juce::String& name, const juce::String& key, rack::Switch* onOff, std::initializer_list<rack::Parameter*> parameters) -> Pedal&
+    {
+        const auto isFirst = copy == 0;
+        return *pedals.emplace_back (std::make_unique<Pedal> (rack::Engine::Item { unit, copy }, isFirst ? name : name + " " + juce::String (copy + 1),
+                                                              isFirst ? key : juce::String(), onOff, parameters));
+    };
+    const auto withKey = [copy] (const juce::String& tooltip, const char* key) { return copy == 0 ? tooltip + " (" + key + ")" : tooltip; };
+
+    make (Unit::gate, "Noise gate", "1 or G", &c.gateOn, { &c.gateThresholdDb, &c.gateReleaseMs })
+        .knobs[0]->slider.setTooltip ("Turn up until the hum stops when you're not playing");
+    make (Unit::sustain, "Sustain", "2", &c.sustainOn, { &c.sustainAmount, &c.sustainLevelDb });
+    make (Unit::octave, "Octave", "3", &c.octaveOn, { &c.octaveDown, &c.octaveDry });
+    make (Unit::overdrive, "Overdrive", "4", &c.overdriveOn, { &c.overdriveDrive, &c.overdriveTone, &c.overdriveLevelDb });
+    make (Unit::fuzz, "Fuzz", "5", &c.fuzzOn, { &c.fuzzAmount, &c.fuzzTone, &c.fuzzLevelDb });
+    make (Unit::modulation, "Modulation", "8", &c.modulationOn, { &c.modulationType, &c.modulationSpeed, &c.modulationDepth });
+
+    auto& superFreeze = make (Unit::superFreeze, "Super freeze", {}, nullptr, { &c.superHold, &c.superFade, &c.superLevelDb });
+    superFreeze.addStomp ("Freeze", withKey ("Hold what you're playing as a new layer, which fades out by itself", "S")).onClick = [&c] { c.triggerSuperFreeze(); };
+    superFreeze.addStomp ("Clear", withKey ("Let go of every layer", "C")).onClick = [&c] { c.clearSuperFreeze(); };
+    superFreeze.knobs[0]->slider.setTooltip ("How long each layer stays before it starts to fade");
+    superFreeze.knobs[1]->slider.setTooltip ("How long the fade takes");
+
+    auto& freeze = make (Unit::freeze, "Freeze", "F or Space", &c.freezeOn, { &c.freezeLevelDb, &c.freezeFade });
+    freeze.addStomp ("Add", withKey ("Add what you're playing to the frozen sound", "A")).onClick = [this, &freeze] { addToFreeze (freeze); };
+
+    make (Unit::delay, "Delay", "D", &c.delayOn, { &c.delayMs, &c.delayRepeats, &c.delayTone, &c.delayMix });
+    make (Unit::reverb, "Reverb", "V", &c.reverbOn, { &c.reverbSeconds, &c.reverbTone, &c.reverbMix });
+}
+
 MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_ptr<juce::AudioDeviceManager> manager,
                               juce::File recordingsFolder)
     : presets (engine, settingsToUse),
@@ -692,16 +730,6 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
       inputTrim (engine.inputTrimDb, text, Finish::Knob::ivory),
       outputLevel (engine.outputDb, text, Finish::Knob::ivory),
       tunerPedal (engine.tunerOn),
-      gatePedal (Unit::gate, "Noise gate", "1 or G", &engine.gateOn, { &engine.gateThresholdDb, &engine.gateReleaseMs }),
-      sustainPedal (Unit::sustain, "Sustain", "2", &engine.sustainOn, { &engine.sustainAmount, &engine.sustainLevelDb }),
-      octavePedal (Unit::octave, "Octave", "3", &engine.octaveOn, { &engine.octaveDown, &engine.octaveDry }),
-      overdrivePedal (Unit::overdrive, "Overdrive", "4", &engine.overdriveOn, { &engine.overdriveDrive, &engine.overdriveTone, &engine.overdriveLevelDb }),
-      fuzzPedal (Unit::fuzz, "Fuzz", "5", &engine.fuzzOn, { &engine.fuzzAmount, &engine.fuzzTone, &engine.fuzzLevelDb }),
-      modulationPedal (Unit::modulation, "Modulation", "8", &engine.modulationOn, { &engine.modulationType, &engine.modulationSpeed, &engine.modulationDepth }),
-      superFreezePedal (Unit::superFreeze, "Super freeze", {}, nullptr, { &engine.superHold, &engine.superFade, &engine.superLevelDb }),
-      freezePedal (Unit::freeze, "Freeze", "F or Space", &engine.freezeOn, { &engine.freezeLevelDb, &engine.freezeFade }),
-      delayPedal (Unit::delay, "Delay", "D", &engine.delayOn, { &engine.delayMs, &engine.delayRepeats, &engine.delayTone, &engine.delayMix }),
-      reverbPedal (Unit::reverb, "Reverb", "V", &engine.reverbOn, { &engine.reverbSeconds, &engine.reverbTone, &engine.reverbMix }),
       ampPanel (engine)
 {
     setLookAndFeel (&lookAndFeel);
@@ -717,6 +745,11 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     for (auto* c : std::initializer_list<juce::Component*> { &title, &status, &notice, &mapMidi, &audioSettings, &fullScreen, &record, &openRecordings, &inputChoice, &outputChoice, &inputMeter,
                                                              &outputMeter, &inputTrim, &outputLevel, &mute, &tunerPedal, &tempoStrip, &presetChoice, &savePresetButton })
         addAndMakeVisible (c);
+    for (int copy = 0; copy < rack::Engine::numCopies; ++copy)
+        makePedals (copy);
+    for (auto& p : pedals)
+        units.push_back (p.get());
+    units.push_back (&ampPanel);
     for (auto* p : units)
     {
         addAndMakeVisible (p);
@@ -725,21 +758,29 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
         p->isMoving = [this, p] { return animator.isAnimating (p); };
         p->remove.onClick = [this, p] { takeOffBoard (*p); };
     }
-    for (size_t i = 0; i < units.size(); ++i)
+    for (size_t i = 0; i < shelfItems.size(); ++i)
     {
-        auto& p = *units[i];
-        auto& item = *(shelfItems[i] = std::make_unique<ShelfItem> (p));
+        const auto unit = rack::Engine::usualOrder[i];
+        auto& item = *(shelfItems[i] = std::make_unique<ShelfItem> (unit));
         addChildComponent (item);
-        item.onClick = [this, &p] { addToBoard (p); };
-        item.onDrag = [this, &p] (juce::Point<int> mouse) { drag (p, mouse - juce::Point<int> (p.getWidth() / 2, pedalHeight / 2)); };
+        item.onClick = [this, unit]
+        {
+            if (auto* p = nextOnShelf (unit))
+                addToBoard (*p);
+        };
+        item.onDrag = [this, unit] (juce::Point<int> mouse)
+        {
+            if (auto* p = dragged != nullptr ? dragged : nextOnShelf (unit))
+                drag (*p, mouse - juce::Point<int> (p->getWidth() / 2, pedalHeight / 2));
+        };
         item.onDrop = [this] { drop(); };
     }
-    for (auto* p : pedals)
+    for (auto& p : pedals)
         for (auto& k : p->knobs)
             k->tempo = [this] { return engine.tempo(); };
     tempoStrip.onSyncChanged = [this]
     {
-        for (auto* p : pedals)
+        for (auto& p : pedals)
             p->sync();
     };
     animator.addChangeListener (this);
@@ -747,13 +788,6 @@ MainComponent::MainComponent (juce::PropertiesFile& settingsToUse, std::unique_p
     presetChoice.onChange = [this] { presetChosen(); };
     savePresetButton.setTooltip ("Keep this sound as a preset of your own");
     savePresetButton.onClick = [this] { askForPresetName(); };
-    freezePedal.addStomp ("Add", "Add what you're playing to the frozen sound (A)").onClick = [this] { addToFreeze(); };
-    superTrigger = &superFreezePedal.addStomp ("Freeze", "Hold what you're playing as a new layer, which fades out by itself (S)");
-    superTrigger->onClick = [this] { engine.triggerSuperFreeze(); };
-    superFreezePedal.addStomp ("Clear", "Let go of every layer (C)").onClick = [this] { engine.clearSuperFreeze(); };
-    superFreezePedal.knobs[0]->slider.setTooltip ("How long each layer stays before it starts to fade");
-    superFreezePedal.knobs[1]->slider.setTooltip ("How long the fade takes");
-    gatePedal.knobs[0]->slider.setTooltip ("Turn up until the hum stops when you're not playing");
     addAndMakeVisible (steam);
     addChildComponent (noticeAction);
     addChildComponent (quit);
@@ -983,15 +1017,15 @@ void MainComponent::resized()
 }
 
 //==============================================================================
-BoardUnit& MainComponent::boardUnit (rack::Engine::Unit unit)
+BoardUnit& MainComponent::boardUnit (rack::Engine::Item item)
 {
-    return **std::find_if (units.begin(), units.end(), [unit] (auto* p) { return p->unit == unit; });
+    return **std::find_if (units.begin(), units.end(), [item] (auto* p) { return p->item == item; });
 }
 
-Pedal& MainComponent::pedal (rack::Engine::Unit unit)
+Pedal& MainComponent::pedal (rack::Engine::Item item)
 {
-    jassert (unit != Unit::amp);
-    return static_cast<Pedal&> (boardUnit (unit));
+    jassert (item != Unit::amp);
+    return static_cast<Pedal&> (boardUnit (item));
 }
 
 /** Keeps the steam above the amp, wherever that is. */
@@ -1003,7 +1037,7 @@ void MainComponent::placeSteam()
 
 ShelfItem& MainComponent::shelfItem (rack::Engine::Unit unit)
 {
-    return **std::find_if (shelfItems.begin(), shelfItems.end(), [unit] (auto& item) { return item->item.unit == unit; });
+    return **std::find_if (shelfItems.begin(), shelfItems.end(), [unit] (auto& item) { return item->unit == unit; });
 }
 
 /** Takes over which unit is where from the engine and the presets. */
@@ -1020,6 +1054,33 @@ bool MainComponent::isOnBoard (const BoardUnit& p) const
 {
     return std::any_of (rows.begin(), rows.end(), [&p] (const auto& r) { return std::find (r.begin(), r.end(), &p) != r.end(); });
 }
+
+BoardUnit* MainComponent::nextOnShelf (Unit unit) const
+{
+    const auto found = std::find_if (units.begin(), units.end(), [&] (auto* p) { return p->item.unit == unit && p != dragged && ! isOnBoard (*p); });
+    return found != units.end() ? *found : nullptr;
+}
+
+Pedal* MainComponent::inReach (Unit unit)
+{
+    const auto found = std::find_if (pedals.begin(), pedals.end(), [&] (auto& p) { return p->item.unit == unit && isOnBoard (*p); });
+    return found != pedals.end() ? found->get() : nullptr;
+}
+
+bool MainComponent::hasRoom (const BoardUnit& p, size_t row) const
+{
+    auto total = p.widthNeeded();
+    auto others = 0;
+    for (const auto* other : rows[row])
+        if (other != &p)
+        {
+            total += other->widthNeeded();
+            ++others;
+        }
+    return static_cast<float> (rowWidth - pedalGap * others) >= narrowestUnit * total;
+}
+
+size_t MainComponent::rowWithRoom (const BoardUnit& p, size_t wanted) const { return hasRoom (p, wanted) || ! hasRoom (p, 1 - wanted) ? wanted : 1 - wanted; }
 
 juce::Rectangle<float> MainComponent::placeOf (const BoardUnit& p) const
 {
@@ -1056,7 +1117,7 @@ void MainComponent::layOutPedals (bool animate)
         }
     }
 
-    // The rest are on the shelf.
+    // The shelf has every kind that there's still one of.
     auto x = shelf.getX() + 78;
     for (auto* p : units)
     {
@@ -1067,10 +1128,15 @@ void MainComponent::layOutPedals (bool animate)
             p->setSize (juce::roundToInt (widestUnit * p->widthNeeded()), pedalHeight); // what it is when it's picked up
         }
         p->setVisible (isHere || p == dragged);
-        auto& item = shelfItem (p->unit);
-        item.setVisible (! isHere && p != dragged);
-        if (item.isVisible())
-            item.setBounds (std::exchange (x, x + shelfPitch), shelf.getY() + 1, shelfPitch - 4, shelf.getHeight() - 8);
+    }
+    for (auto& item : shelfItems)
+    {
+        const auto* next = nextOnShelf (item->unit);
+        item->setVisible (next != nullptr);
+        if (next == nullptr)
+            continue;
+        item->setBounds (std::exchange (x, x + shelfPitch), shelf.getY() + 1, shelfPitch - 4, shelf.getHeight() - 8);
+        item->offer (*next);
     }
     repaint();
 }
@@ -1097,7 +1163,7 @@ void MainComponent::drag (BoardUnit& p, juce::Point<int> topLeft)
     draggedToShelf = centre.y > 790;
     if (! draggedToShelf)
     {
-        const auto row = static_cast<size_t> (centre.y > betweenRows ? 1 : 0);
+        const auto row = rowWithRoom (p, centre.y > betweenRows ? 1 : 0);
         auto place = rows[row].begin();
         while (place != rows[row].end() && animator.getComponentDestination (*place).getCentreX() < centre.x)
             ++place;
@@ -1123,20 +1189,21 @@ void MainComponent::drop()
 /** Brings the engine in line with the board on the screen. */
 void MainComponent::useRows()
 {
-    std::vector<rack::Engine::Unit> onBoard;
+    rack::Engine::Items onBoard;
     for (const auto& r : rows)
         for (const auto* p : r)
-            onBoard.push_back (p->unit);
+            onBoard.push_back (p->item);
     presets.setBoard ({ onBoard, rows[0].size() });
-    if (! isOnBoard (freezePedal))
-        freezePedal.footswitch->setToggleState (false, juce::sendNotification); // it has let go
+    for (auto& p : pedals)
+        if (p->item.unit == Unit::freeze && ! isOnBoard (*p))
+            p->footswitch->setToggleState (false, juce::sendNotification); // it has let go
     layOutPedals (true);
 }
 
 /** Someone who gets a pedal out wants to hear it. */
 void MainComponent::switchOnIfNew (BoardUnit& p)
 {
-    if (! engine.isOnBoard (p.unit))
+    if (! engine.isOnBoard (p.item))
         p.switchOn();
 }
 
@@ -1147,13 +1214,16 @@ void MainComponent::addToBoard (BoardUnit& p)
     switchOnIfNew (p);
 
     // Right after the nearest one that it usually follows, wherever that is
-    const auto& usual = rack::Engine::usualOrder;
-    const auto rank = [&usual] (Unit unit) { return std::find (usual.begin(), usual.end(), unit) - usual.begin(); };
+    const auto rank = [] (rack::Engine::Item item)
+    {
+        const auto& usual = rack::Engine::usualOrder;
+        return rack::Engine::numCopies * (std::find (usual.begin(), usual.end(), item.unit) - usual.begin()) + item.copy;
+    };
     size_t row = 0;
     auto place = std::ptrdiff_t { 0 }, nearest = std::ptrdiff_t { -1 };
     for (size_t r = 0; r < rows.size(); ++r)
         for (size_t i = 0; i < rows[r].size(); ++i)
-            if (const auto other = rank (rows[r][i]->unit); other < rank (p.unit) && other > nearest)
+            if (const auto other = rank (rows[r][i]->item); other < rank (p.item) && other > nearest)
             {
                 nearest = other;
                 row = r;
@@ -1161,10 +1231,15 @@ void MainComponent::addToBoard (BoardUnit& p)
             }
 
     // The start of the lower row is the same place in the chain as the end of the upper one, and tidier for what usually comes after the amp.
-    if (row == 0 && place == static_cast<std::ptrdiff_t> (rows[0].size()) && rank (p.unit) > rank (Unit::amp))
+    if (row == 0 && place == static_cast<std::ptrdiff_t> (rows[0].size()) && rank (p.item) > rank (Unit::amp))
     {
         row = 1;
         place = 0;
+    }
+    if (const auto roomy = rowWithRoom (p, row); roomy != row)
+    {
+        row = roomy; // where the two rows meet
+        place = row == 1 ? 0 : static_cast<std::ptrdiff_t> (rows[0].size());
     }
     rows[row].insert (rows[row].begin() + place, &p);
     useRows();
@@ -1205,7 +1280,7 @@ bool MainComponent::nudge (juce::KeyPress key)
                 std::iter_swap (found, found - 1);
             else if (key.isKeyCode (juce::KeyPress::rightKey) && found + 1 != r.end())
                 std::iter_swap (found, found + 1);
-            else if (key.isKeyCode (row == 0 ? juce::KeyPress::downKey : juce::KeyPress::upKey))
+            else if (key.isKeyCode (row == 0 ? juce::KeyPress::downKey : juce::KeyPress::upKey) && hasRoom (*p, 1 - row))
             {
                 auto& other = rows[1 - row];
                 const auto index = juce::jmin (found - r.begin(), static_cast<std::ptrdiff_t> (other.size()));
@@ -1333,33 +1408,40 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         return true;
 
     // A pedal on the shelf can't be stepped on.
-    const auto step = [this] (Pedal& p)
+    const auto step = [this] (Unit unit)
     {
-        if (isOnBoard (p))
-            p.footswitch->setToggleState (! p.footswitch->getToggleState(), juce::sendNotification);
+        if (auto* p = inReach (unit))
+            p->footswitch->setToggleState (! p->footswitch->getToggleState(), juce::sendNotification);
         return true;
     };
     const auto toggle = [] (juce::Button& b) { b.setToggleState (! b.getToggleState(), juce::sendNotification); return true; };
 
-    switch (juce::CharacterFunctions::toLowerCase (key.getTextCharacter()))
+    const auto pressed = juce::CharacterFunctions::toLowerCase (key.getTextCharacter());
+    switch (pressed)
     {
-        case '1': return step (gatePedal);
-        case '2': return step (sustainPedal);
-        case '3': return step (octavePedal);
-        case '4': return step (overdrivePedal);
-        case '5': return step (fuzzPedal);
+        case '1': return step (Unit::gate);
+        case '2': return step (Unit::sustain);
+        case '3': return step (Unit::octave);
+        case '4': return step (Unit::overdrive);
+        case '5': return step (Unit::fuzz);
         case '6': return isOnBoard (ampPanel) ? toggle (ampPanel.ampSwitch) : true;
         case '7': return isOnBoard (ampPanel) ? toggle (ampPanel.cabinetSwitch) : true;
-        case '8': return step (modulationPedal);
+        case '8': return step (Unit::modulation);
         case ' ':
-        case 'f': return step (freezePedal);
-        case 'a': addToFreeze(); return true;
-        case 's': engine.triggerSuperFreeze(); return true;
-        case 'c': engine.clearSuperFreeze(); return true;
-        case 'd': return step (delayPedal);
-        case 'v': return step (reverbPedal);
+        case 'f': return step (Unit::freeze);
+        case 'a':
+            if (auto* p = inReach (Unit::freeze))
+                addToFreeze (*p);
+            return true;
+        case 's':
+        case 'c':
+            if (auto* p = inReach (Unit::superFreeze))
+                p->stomp (pressed == 's' ? 0 : 1).onClick();
+            return true;
+        case 'd': return step (Unit::delay);
+        case 'v': return step (Unit::reverb);
         case 't': return toggle (tunerPedal.footswitch);
-        case 'g': return step (gatePedal);
+        case 'g': return step (Unit::gate);
         case 'b': tempoStrip.tapAt (juce::Time::getMillisecondCounterHiRes()); return true;
         case '+':
         case '=': tempoStrip.changeTempo (1.0f); return true;
@@ -1371,14 +1453,14 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 }
 
 /** With nothing frozen yet, this freezes the first layer. */
-void MainComponent::addToFreeze()
+void MainComponent::addToFreeze (Pedal& freeze)
 {
-    if (! isOnBoard (freezePedal))
+    if (! isOnBoard (freeze))
         return;
-    if (engine.freezeOn.load())
-        engine.addToFreeze();
+    if (auto& controls = engine.controls (freeze.item.copy); controls.freezeOn.load())
+        controls.addToFreeze();
     else
-        freezePedal.footswitch->setToggleState (true, juce::sendNotification);
+        freeze.footswitch->setToggleState (true, juce::sendNotification);
 }
 
 //==============================================================================
@@ -1410,13 +1492,18 @@ void MainComponent::addMidiTargets()
             auto& pedal = static_cast<Pedal&> (*p);
             if (pedal.footswitch != nullptr)
                 addSwitch (pedal.footswitch->id(), p->getName(), *pedal.footswitch, isInUse);
+            const juce::String suffix (p->item.copy == 0 ? "" : "2");
+            if (p->item.unit == Unit::freeze)
+                addAction ("freezeAdd" + suffix, p->getName() + " add", pedal.stomp (0), isInUse, [this, &pedal] { addToFreeze (pedal); });
+            else if (p->item.unit == Unit::superFreeze)
+            {
+                addAction ("superFreezeTrigger" + suffix, p->getName(), pedal.stomp (0), isInUse, [&pedal] { pedal.stomp (0).onClick(); });
+                addAction ("superFreezeClear" + suffix, p->getName() + " clear", pedal.stomp (1), isInUse, [&pedal] { pedal.stomp (1).onClick(); });
+            }
         }
     }
     addSwitch (ampPanel.ampSwitch.id(), "Amp", ampPanel.ampSwitch, [this] { return isOnBoard (ampPanel); });
     addSwitch (ampPanel.cabinetSwitch.id(), "Cabinet", ampPanel.cabinetSwitch, [this] { return isOnBoard (ampPanel); });
-    addAction ("freezeAdd", "Freeze add", freezePedal.stomp (0), [this] { return isOnBoard (freezePedal); }, [this] { addToFreeze(); });
-    addAction ("superFreezeTrigger", "Super freeze", superFreezePedal.stomp (0), [this] { return isOnBoard (superFreezePedal); }, [this] { engine.triggerSuperFreeze(); });
-    addAction ("superFreezeClear", "Super freeze clear", superFreezePedal.stomp (1), [this] { return isOnBoard (superFreezePedal); }, [this] { engine.clearSuperFreeze(); });
 
     addKnob (inputTrim, "Input ", always);
     addKnob (outputLevel, "Output ", always, false);
@@ -1543,12 +1630,16 @@ void MainComponent::refresh()
     }
 
     tunerPedal.show (received && tunerSampleRate > 0.0 ? tuner.analyse() : std::nullopt);
-    const auto layers = engine.freezeLayers.load();
-    freezePedal.setCaption (layers > 1 ? "Holding " + juce::String (layers) + " layers" : "Holding");
-    const auto superLayers = engine.superLayers.load();
-    superFreezePedal.setCaption (superLayers == 0 ? juce::String ("Ready") : "Holding " + juce::String (superLayers) + (superLayers == 1 ? " layer" : " layers"));
-    superTrigger->setLit (superLayers > 0);
-    gatePedal.setCaption (engine.gateOpen ? "Open" : "Closed");
+    for (int copy = 0; copy < rack::Engine::numCopies; ++copy)
+    {
+        const auto& c = engine.controls (copy);
+        const auto layers = c.freezeLayers.load(), superLayers = c.superLayers.load();
+        pedal ({ Unit::freeze, copy }).setCaption (layers > 1 ? "Holding " + juce::String (layers) + " layers" : "Holding");
+        auto& superFreeze = pedal ({ Unit::superFreeze, copy });
+        superFreeze.setCaption (superLayers == 0 ? juce::String ("Ready") : "Holding " + juce::String (superLayers) + (superLayers == 1 ? " layer" : " layers"));
+        superFreeze.stomp (0).setLit (superLayers > 0);
+        pedal ({ Unit::gate, copy }).setCaption (c.gateOpen ? "Open" : "Closed");
+    }
     const auto inputPeak = engine.takeInputPeak();
     inputMeter.update (inputPeak);
     loudestInput = juce::jmax (loudestInput, inputPeak);

@@ -8,7 +8,7 @@ A guitar pedal board for Windows, for practising doom, atmospheric black metal a
 
 Get the file ending in `windows-x64.zip`, extract it, and open **Guitar Rack.exe**. There's nothing to install. The app isn't signed, so Windows may say that it protected your PC: choose **More info**, then **Run anyway**. Then see [Setting up](#setting-up).
 
-Version 0.13.0 has these, in the order the signal usually passes through them:
+Version 0.14.0 has these, in the order the signal usually passes through them:
 
 | Pedal | What it does |
 | --- | --- |
@@ -25,6 +25,8 @@ Version 0.13.0 has these, in the order the signal usually passes through them:
 | Delay | Tape-style echo, up to endless repeats |
 | Reverb | A large hall, with tails of up to 30 seconds |
 
+There are two of every pedal, and one amp.
+
 ![Steam rising from the amp's glowing valves](docs/screenshots/steam.gif)
 
 ## The board
@@ -32,11 +34,16 @@ Version 0.13.0 has these, in the order the signal usually passes through them:
 Follow the red cable: from the guitar input along the upper row, back, and along the lower row to the output. The arrows show the way.
 
 - **Add a pedal:** click it on the shelf at the bottom and it goes to its usual place, or drag it to where you want it.
+- **Add a second one:** once a pedal is on the board, the shelf offers another, such as **Fuzz 2**. It goes next to the first, and has its own knobs and footswitch.
 - **Move a pedal:** drag it by its body, anywhere in either row. The amp and its cabinet move the same way.
 - **Take one off:** point at it and press the cross in its corner, or drag it down to the shelf. Its knobs stay as they are for the next time.
 - **Start from nothing:** pick **Empty board** from the presets.
 
-A pedal that's bypassed is dimmed, and its light is off. Order matters: a reverb before the fuzz or the amp turns into a roaring wash, and after them it's a room. Without the amp and cabinet a fuzz sounds thin and fizzy. The octave, overdrive, fuzz and amp have a single input, so a stereo sound becomes mono when it passes through them.
+A pedal that's bypassed is dimmed, and its light is off. Order matters: a reverb before the fuzz or the amp turns into a roaring wash, and after them it's a room. Two fuzzes in a row are thicker than one, and a second noise gate after them catches the hiss they add. Without the amp and cabinet a fuzz sounds thin and fizzy. The octave, overdrive, fuzz and amp have a single input, so a stereo sound becomes mono when it passes through them.
+
+![Two fuzzes in a row, with a second of the other pedals on the shelf](docs/screenshots/two-fuzzes.jpg)
+
+A row holds about as much as one of every pedal. When it's full, the next pedal goes in the other row.
 
 With the keyboard, tab to a pedal and use Ctrl and the arrow keys to move it, or Delete to take it off. Enter adds a pedal from the shelf.
 
@@ -52,7 +59,7 @@ Presets remember which knobs follow the tempo, but leave the tempo itself alone.
 
 ## Presets
 
-Pick one at the top of the window: **Doom**, **Atmospheric black metal** or **Drone**, each with only the pedals it uses, or **Empty board**. **Save** keeps the current sound as a preset of your own, including the pedals on the board and their order. Presets leave the input trim, gate threshold, output level and mute alone, since those belong to your guitar and room. If you load a preset without saving your changes, they're kept under **Last unsaved sound**.
+Pick one at the top of the window: **Doom**, **Atmospheric black metal** or **Drone**, each with only the pedals it uses, or **Empty board**. **Save** keeps the current sound as a preset of your own, including the pedals on the board and their order. Presets leave the input trim, gate threshold, output level and mute alone, since those belong to your guitar and room. The threshold of a second noise gate is part of the preset. If you load a preset without saving your changes, they're kept under **Last unsaved sound**.
 
 ![The Doom preset, with the pedals it uses on the board and the rest on the shelf](docs/screenshots/preset.jpg)
 
@@ -69,7 +76,7 @@ Everything on the pedals and the amp can be mapped, and so can the tuner, tap te
 - **Pads** on a knob turn it up full for as long as you hold them. On the modulation's type they step through the choices.
 - **Lights** sends the positions back to the controller, for those with lights, rings or motor faders. It's off to begin with.
 
-A pedal on the shelf doesn't respond, just as with the keyboard. Mappings belong to your controller, so presets leave them alone. If a controller doesn't connect, close other music software: on many computers only one program can use it at a time.
+The second of a pedal is mapped separately from the first. A pedal on the shelf doesn't respond, just as with the keyboard. Mappings belong to your controller, so presets leave them alone. If a controller doesn't connect, close other music software: on many computers only one program can use it at a time.
 
 ## Setting up
 
@@ -102,6 +109,8 @@ If something goes wrong with the soundcard, the details are in `%APPDATA%\Guitar
 | M | Mute |
 | R | Start or stop recording |
 | F11 | Switch between full screen and a window |
+
+With two of a pedal on the board, the keys work the first one, and not the one marked 2. Work that with the mouse or a MIDI controller. If it's the only one on the board, the keys work it.
 
 Double-click a knob to reset it.
 

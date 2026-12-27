@@ -52,6 +52,7 @@ private:
     void paintCount (juce::Graphics&) const;
     void paintLayers (juce::Graphics&) const;
     bool allSynced() const;
+    bool hasLayers() const;
 
     rack::Engine& engine;
     TapButton tap;

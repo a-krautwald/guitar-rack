@@ -5,7 +5,22 @@ namespace
 constexpr std::array<const char*, rack::Engine::numUnits> unitNames { "gate", "sustain", "octave", "overdrive", "fuzz", "amp",
                                                                        "modulation", "freeze", "delay", "reverb", "superFreeze" };
 constexpr auto boardId = "board", oldOrderId = "order";
-using Units = std::vector<rack::Engine::Unit>;
+using Units = rack::Engine::Items;
+
+/** The second of a pedal has a 2 after its name. */
+juce::String nameOf (rack::Engine::Item item)
+{
+    return unitNames[static_cast<size_t> (item.unit)] + (item.copy == 0 ? juce::String() : juce::String (item.copy + 1));
+}
+
+std::optional<rack::Engine::Item> itemNamed (const juce::String& name)
+{
+    for (size_t i = 0; i < unitNames.size(); ++i)
+        for (int copy = 0; copy < rack::Engine::numCopies; ++copy)
+            if (const rack::Engine::Item item { static_cast<rack::Engine::Unit> (i), copy }; item.exists() && name == nameOf (item))
+                return item;
+    return {};
+}
 
 /** Rows from before the upper and lower row were yours to divide: the lower one starts after the amp, if that leaves room to turn the knobs. */
 Presets::Board divide (Units units)
@@ -23,7 +38,7 @@ juce::String Presets::describe (const Board& board)
 {
     juce::StringArray names;
     for (auto unit : board.units)
-        names.add (unitNames[static_cast<size_t> (unit)]);
+        names.add (nameOf (unit));
     names.insert (static_cast<int> (juce::jmin (board.inUpperRow, board.units.size())), "/");
     return names.joinIntoString (" ");
 }
@@ -42,13 +57,10 @@ std::optional<Presets::Board> Presets::readBoard (const juce::String& text)
             upper = units.size();
             continue;
         }
-        const auto found = std::find_if (unitNames.begin(), unitNames.end(), [&] (const char* n) { return name == n; });
-        if (found == unitNames.end())
+        const auto item = itemNamed (name);
+        if (! item || std::find (units.begin(), units.end(), *item) != units.end())
             return {};
-        const auto unit = static_cast<rack::Engine::Unit> (found - unitNames.begin());
-        if (std::find (units.begin(), units.end(), unit) != units.end())
-            return {};
-        units.push_back (unit);
+        units.push_back (*item);
     }
     return upper ? Board { std::move (units), *upper } : divide (std::move (units));
 }
@@ -58,8 +70,7 @@ std::optional<Presets::Board> Presets::readOldOrder (const juce::String& text)
     const auto old = readBoard (text);
     if (! old)
         return {};
-    const auto all = rack::Engine::withTheRest (old->units);
-    return divide ({ all.begin(), all.end() });
+    return divide (rack::Engine::withTheRest (old->units, rack::Engine::usualBoard()));
 }
 
 void Presets::setBoard (const Board& board)
@@ -144,6 +155,7 @@ void Presets::complete (Sound& sound) const
     sound.remove (oldOrderId);
 }
 
+/** The second noise gate is only there because of the sound, so its threshold goes along with it. */
 bool Presets::belongs (const char* id) const
 {
     return id != engine.inputTrimDb.id && id != engine.gateThresholdDb.id && id != engine.outputDb.id && id != engine.muted.id
@@ -199,8 +211,9 @@ void Presets::apply (const Sound& sound)
             *p = static_cast<bool> (sound.getWithDefault (p->id, p->defaultValue));
     if (const auto wanted = readBoard (sound[boardId].toString()))
         setBoard (*wanted);
-    if (! engine.isOnBoard (rack::Engine::Unit::freeze))
-        engine.freezeOn = false;
+    for (int copy = 0; copy < rack::Engine::numCopies; ++copy)
+        if (! engine.isOnBoard ({ rack::Engine::Unit::freeze, copy }))
+            engine.controls (copy).freezeOn = false;
 }
 
 bool Presets::same (const Sound& a, const Sound& b)

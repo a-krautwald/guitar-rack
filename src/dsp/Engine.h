@@ -5,7 +5,7 @@
 #include "HissFilter.h"
 #include "NoiseGate.h"
 #include "Octave.h"
-#include "Parameter.h"
+#include "PedalControls.h"
 #include "SampleFifo.h"
 #include "Space.h"
 #include "SuperFreeze.h"
@@ -14,47 +14,49 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace rack
 {
-/** Everything between the guitar input and the speakers. The pedals and the amp can go in any order. */
-class Engine
+/** Everything between the guitar input and the speakers. There are two of each pedal, and they and the amp can go in any order.
+    The controls of the first of each pedal are the engine's own, and those of the second are in "second". */
+class Engine : public PedalControls
 {
 public:
     enum class Unit { gate, sustain, octave, overdrive, fuzz, amp, modulation, freeze, delay, reverb, superFreeze };
     static constexpr std::size_t numUnits = 11;
-    using Order = std::array<Unit, numUnits>;
-    static constexpr Order usualOrder { Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::fuzz, Unit::amp,
-                                        Unit::modulation, Unit::superFreeze, Unit::freeze, Unit::delay, Unit::reverb };
+    static constexpr int numCopies = 2;
+
+    /** One particular pedal, or the amp. The copy is 1 for the second of its kind, which the amp doesn't have. */
+    struct Item
+    {
+        constexpr Item (Unit u = Unit::gate, int c = 0) : unit (u), copy (c) {}
+        constexpr bool operator== (const Item&) const = default;
+        constexpr bool exists() const { return static_cast<std::size_t> (unit) < numUnits && copy >= 0 && copy < copiesOf (unit); }
+
+        Unit unit;
+        int copy;
+    };
+    static constexpr int copiesOf (Unit unit) { return unit == Unit::amp ? 1 : numCopies; }
+    using Items = std::vector<Item>;
+
+    /** The usual order of the signal. */
+    static constexpr std::array<Unit, numUnits> usualOrder { Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::fuzz, Unit::amp,
+                                                             Unit::modulation, Unit::superFreeze, Unit::freeze, Unit::delay, Unit::reverb };
+    /** One of everything. */
+    static Items usualBoard() { return { usualOrder.begin(), usualOrder.end() }; }
+
+    Engine() : PedalControls (0) { setBoard (usualBoard()); }
+
+    PedalControls second { 1 };
+    PedalControls& controls (int whichCopy) { return whichCopy == 0 ? *this : second; }
+    const PedalControls& controls (int whichCopy) const { return whichCopy == 0 ? *this : second; }
 
     Parameter tempoBpm        { "tempo", "Tempo", " bpm", 30.0f, 240.0f, 80.0f };
     Parameter beatsPerBar     { "beatsPerBar", "Beats in a bar", "", 2.0f, 7.0f, 4.0f };
 
     Parameter inputTrimDb     { "inputTrim", "Trim", " dB", -12.0f, 24.0f, 0.0f };
-
-    Switch    gateOn          { "gateOn", true };
-    Parameter gateThresholdDb { "gateThreshold", "Threshold", " dB", -80.0f, -20.0f, -60.0f };
-    Parameter gateReleaseMs   { "gateRelease", "Release", " ms", 20.0f, 1000.0f, 200.0f };
-    Timing    gateTiming { gateReleaseMs, Timing::Kind::milliseconds, "gateSync", "gateDivision", sixteenth, quarter, eighth };
-
-    Switch    sustainOn       { "sustainOn", false };
-    Parameter sustainAmount   { "sustainAmount", "Sustain", "", 0.0f, 10.0f, 5.0f };
-    Parameter sustainLevelDb  { "sustainLevel", "Level", " dB", -12.0f, 12.0f, 0.0f };
-
-    Switch    octaveOn        { "octaveOn", false };
-    Parameter octaveDown      { "octaveDown", "Octave down", "", 0.0f, 10.0f, 7.0f };
-    Parameter octaveDry       { "octaveDry", "Guitar", "", 0.0f, 10.0f, 10.0f };
-
-    Switch    overdriveOn     { "overdriveOn", false };
-    Parameter overdriveDrive  { "overdriveDrive", "Drive", "", 0.0f, 10.0f, 5.0f };
-    Parameter overdriveTone   { "overdriveTone", "Tone", "", 0.0f, 10.0f, 5.0f };
-    Parameter overdriveLevelDb { "overdriveLevel", "Level", " dB", -12.0f, 12.0f, 0.0f };
-
-    Switch    fuzzOn          { "fuzzOn", true };
-    Parameter fuzzAmount      { "fuzzAmount", "Fuzz", "", 0.0f, 10.0f, 6.0f };
-    Parameter fuzzTone        { "fuzzTone", "Tone", "", 0.0f, 10.0f, 4.0f };
-    Parameter fuzzLevelDb     { "fuzzLevel", "Level", " dB", -12.0f, 12.0f, 0.0f };
 
     Switch    ampOn           { "ampOn", true };
     Parameter ampGain         { "ampGain", "Gain", "", 0.0f, 10.0f, 4.0f };
@@ -65,161 +67,68 @@ public:
     Parameter ampLevelDb      { "ampLevel", "Level", " dB", -12.0f, 12.0f, 0.0f };
     Switch    cabinetOn       { "cabinetOn", true };
 
-    // These make the sound stereo. The octave, distortions and amp have a single input, as real ones do.
-    Switch    modulationOn    { "modulationOn", false };
-    Parameter modulationType  { "modulationType", "Type", "", 0.0f, 2.0f, 0.0f, { "Chorus", "Phaser", "Tremolo" } };
-    Parameter modulationSpeed { "modulationSpeed", "Speed", "", 0.0f, 10.0f, 4.0f };
-    Timing    modulationTiming { modulationSpeed, Timing::Kind::speed, "modulationSync", "modulationDivision", sixteenth, eightBars, quarter };
-    Parameter modulationDepth { "modulationDepth", "Depth", "", 0.0f, 10.0f, 5.0f };
-
-    Switch    delayOn         { "delayOn", false };
-    Parameter delayMs         { "delayTime", "Time", " ms", 50.0f, Delay::longestMs, 480.0f };
-    Timing    delayTiming { delayMs, Timing::Kind::milliseconds, "delaySync", "delayDivision", sixteenth, half, quarter };
-    Parameter delayRepeats    { "delayRepeats", "Repeats", "", 0.0f, 10.0f, 5.0f };
-    Parameter delayTone       { "delayTone", "Tone", "", 0.0f, 10.0f, 4.0f };
-    Parameter delayMix        { "delayMix", "Mix", "", 0.0f, 10.0f, 3.0f };
-
-    Switch    freezeOn        { "freezeOn", false }; // Not saved, since there'd be nothing to hold
-    Parameter freezeLevelDb   { "freezeLevel", "Level", " dB", -24.0f, 6.0f, -6.0f };
-    Parameter freezeFade      { "freezeFade", "Fade", " s", 0.0f, 10.0f, 1.0f };
-    Timing    freezeTiming { freezeFade, Timing::Kind::seconds, "freezeSync", "freezeDivision", sixteenth, fourBars, oneBar };
-
-    Parameter superHold       { "superFreezeHold", "Hold", " s", 0.5f, 60.0f, 8.0f };
-    Timing    superHoldTiming { superHold, Timing::Kind::seconds, "superFreezeHoldSync", "superFreezeHoldDivision", quarter, sixteenBars, twoBars };
-    Parameter superFade       { "superFreezeFade", "Fade", " s", 0.1f, 30.0f, 4.0f };
-    Timing    superFadeTiming { superFade, Timing::Kind::seconds, "superFreezeFadeSync", "superFreezeFadeDivision", quarter, eightBars, oneBar };
-    Parameter superLevelDb    { "superFreezeLevel", "Level", " dB", -24.0f, 6.0f, -6.0f };
-
-    Switch    reverbOn        { "reverbOn", false };
-    Parameter reverbSeconds   { "reverbDecay", "Decay", " s", 1.0f, 30.0f, 8.0f };
-    Timing    reverbTiming { reverbSeconds, Timing::Kind::seconds, "reverbSync", "reverbDivision", half, fourBars, twoBars };
-    Parameter reverbTone      { "reverbTone", "Tone", "", 0.0f, 10.0f, 4.0f };
-    Parameter reverbMix       { "reverbMix", "Mix", "", 0.0f, 10.0f, 4.0f };
-
     Switch    tunerOn         { "tunerOn", false }; // silences the output, as a tuner pedal does. Not saved
     Switch    muted           { "muted", false };
     Parameter outputDb        { "outputLevel", "Level", " dB", -60.0f, 12.0f, -12.0f };
 
     /** Everything worth saving. */
-    const std::vector<Parameter*> parameters {
-        &inputTrimDb, &gateThresholdDb, &gateReleaseMs, &sustainAmount, &sustainLevelDb, &octaveDown, &octaveDry,
-        &overdriveDrive, &overdriveTone, &overdriveLevelDb, &fuzzAmount, &fuzzTone, &fuzzLevelDb,
-        &ampGain, &ampBass, &ampMid, &ampTreble, &ampPresence, &ampLevelDb,
-        &modulationType, &modulationSpeed, &modulationDepth, &delayMs, &delayRepeats, &delayTone, &delayMix,
-        &freezeLevelDb, &freezeFade, &superHold, &superFade, &superLevelDb, &reverbSeconds, &reverbTone, &reverbMix, &outputDb,
-        &tempoBpm, &beatsPerBar, &gateTiming.division, &modulationTiming.division, &delayTiming.division, &freezeTiming.division, &superHoldTiming.division, &superFadeTiming.division, &reverbTiming.division };
-    const std::vector<Switch*> switches {
-        &gateOn, &sustainOn, &octaveOn, &overdriveOn, &fuzzOn, &ampOn, &cabinetOn,
-        &modulationOn, &delayOn, &reverbOn, &muted,
-        &gateTiming.synced, &modulationTiming.synced, &delayTiming.synced, &freezeTiming.synced, &superHoldTiming.synced, &superFadeTiming.synced, &reverbTiming.synced };
-    const std::vector<Timing*> timings { &gateTiming, &modulationTiming, &delayTiming, &freezeTiming, &superHoldTiming, &superFadeTiming, &reverbTiming };
+    const std::vector<Parameter*> parameters = joined<Parameter> (
+        { &inputTrimDb, &ampGain, &ampBass, &ampMid, &ampTreble, &ampPresence, &ampLevelDb, &outputDb, &tempoBpm, &beatsPerBar }, pedalParameters, second.pedalParameters);
+    const std::vector<Switch*> switches = joined<Switch> ({ &ampOn, &cabinetOn, &muted }, pedalSwitches, second.pedalSwitches);
+    const std::vector<Timing*> timings = joined<Timing> ({}, pedalTimings, second.pedalTimings);
 
     Tempo tempo() const { return { 60.0f / tempoBpm.load(), static_cast<int> (std::lround (beatsPerBar.load())), beat.load() }; }
     /** Moves the count, for instance to 0 for the first beat of the first bar. */
     void setBeat (double newBeat) { wantedBeat = newBeat; }
 
-    std::atomic<bool> gateOpen { false };
-
-    /** Layers the sound of the moment on top of what the freeze pedal holds. */
-    void addToFreeze() { addRequested = true; }
-    std::atomic<int> freezeLayers { 0 };
-    std::atomic<float> freezeSeconds { 0.0f }; // since it was stepped on
-
-    /** Holds the sound of the moment as a new layer, which fades out by itself. */
-    void triggerSuperFreeze() { superTriggered = true; }
-    void clearSuperFreeze()   { superCleared = true; }
-    std::atomic<int> superLayers { 0 };
-    /** How long each layer still has at full strength, and fading. Both 0 for an unused place. */
-    struct LayerLeft
-    {
-        std::atomic<float> hold { 0.0f }, fade { 0.0f };
-    };
-    std::array<LayerLeft, SuperFreeze::mostLayers> superLayersLeft;
     SampleFifo<32768> tunerFeed;
 
-    /** The sound dips for a moment while the order changes. Every unit must be in it once, or it's ignored. */
-    bool setOrder (const Order& newOrder)
-    {
-        unsigned seen = 0;
-        for (auto unit : newOrder)
-            seen |= static_cast<std::size_t> (unit) < numUnits ? 1u << static_cast<unsigned> (unit) : 0u;
-        if (seen != (1u << numUnits) - 1)
-            return false;
-        wanted = pack (newOrder) | (wanted.load() & ~orderBits);
-        return true;
-    }
-
     /** Puts these on the board, in this order. The rest stay on the shelf, where they're silent whatever their switch says.
-        Returns false, and changes nothing, if something is in the list twice. */
-    bool setBoard (const std::vector<Unit>& units)
+        The sound dips for a moment if the order changes. Returns false, and changes nothing, if something is in the list twice.
+        Call this and the ones below from one thread only. */
+    bool setBoard (const Items& items)
     {
-        std::uint64_t seen = 0;
-        for (auto unit : units)
-        {
-            if (static_cast<std::size_t> (unit) >= numUnits || (seen & bitOf (unit)) != 0)
+        for (auto i = items.begin(); i != items.end(); ++i)
+            if (! i->exists() || std::find (items.begin(), i, *i) != i)
                 return false;
-            seen |= bitOf (unit);
-        }
-        wanted = pack (withTheRest (units)) | seen;
+        onBoard = items;
+
+        Items everything;
+        for (auto unit : usualOrder)
+            for (int c = 0; c < copiesOf (unit); ++c)
+                everything.emplace_back (unit, c);
+        const auto all = withTheRest (items, everything);
+        ++version; // odd while it's being written
+        for (std::size_t i = 0; i < numItems; ++i)
+            published[i] = pack (all[i], isOnBoard (all[i]));
+        ++version;
         return true;
     }
 
     /** What's on the board, in the order the signal passes through it. */
-    std::vector<Unit> board() const
-    {
-        std::vector<Unit> units;
-        for (auto unit : order())
-            if (isOnBoard (unit))
-                units.push_back (unit);
-        return units;
-    }
+    const Items& board() const { return onBoard; }
+    bool isOnBoard (Item item) const { return std::find (onBoard.begin(), onBoard.end(), item) != onBoard.end(); }
 
-    bool isOnBoard (Unit unit) const { return (wanted.load() & bitOf (unit)) != 0; }
-
-    /** Adds the units that are missing, each after the one it usually follows. */
-    static Order withTheRest (std::vector<Unit> units)
+    /** Adds the ones that are missing, each after the one it usually follows. */
+    static Items withTheRest (Items items, const Items& usual)
     {
-        for (std::size_t i = 0; i < numUnits; ++i)
-            if (std::find (units.begin(), units.end(), usualOrder[i]) == units.end())
-                units.insert (i == 0 ? units.begin() : std::find (units.begin(), units.end(), usualOrder[i - 1]) + 1, usualOrder[i]);
-        Order o {};
-        std::copy_n (units.begin(), numUnits, o.begin());
-        return o;
-    }
-
-    Order order() const
-    {
-        const auto packed = wanted.load();
-        Order o {};
-        for (std::size_t i = 0; i < numUnits; ++i)
-            o[i] = static_cast<Unit> ((packed >> (4 * i)) & 15u);
-        return o;
+        for (std::size_t i = 0; i < usual.size(); ++i)
+            if (std::find (items.begin(), items.end(), usual[i]) == items.end())
+                items.insert (i == 0 ? items.begin() : std::find (items.begin(), items.end(), usual[i - 1]) + 1, usual[i]);
+        return items;
     }
 
     void prepare (double sampleRate)
     {
-        gate.prepare (sampleRate);
-        for (auto& h : hiss)
-            h.prepare (sampleRate);
-        sustain.prepare (sampleRate);
-        octave.prepare (sampleRate);
+        for (auto& p : pedals)
+            p.prepare (sampleRate);
         cabinet.prepare (sampleRate);
-        overdrive.prepare (4.0 * sampleRate);
-        fuzz.prepare (4.0 * sampleRate);
         amp.prepare (4.0 * sampleRate);
-        modulation.prepare (sampleRate);
-        delay.prepare (sampleRate);
-        freeze.prepare (sampleRate);
-        superFreeze.prepare (sampleRate);
-        reverb.prepare (sampleRate);
         rate = static_cast<float> (sampleRate);
-        delayTail.prepare (sampleRate);
-        reverbTail.prepare (sampleRate);
-        frozen = false;
-        freezeLevel = 0.0f;
         smoothing = static_cast<float> (1.0 - std::exp (-1.0 / (0.01 * sampleRate)));
         fadeStep = static_cast<float> (1.0 / (0.008 * sampleRate));
         trim = output = 0.0f; // fades in
+        receiveBoard();
         arrange();
     }
 
@@ -236,18 +145,24 @@ public:
                 now.beat = moved;
             updateSettings();
             beat = now.beat + count / (static_cast<double> (rate) * static_cast<double> (now.beatSeconds));
-            if (frozen)
-                freezeSeconds = freezeSeconds.load() + static_cast<float> (count) / rate;
+            for (int c = 0; c < numCopies; ++c)
+                if (pedals[static_cast<std::size_t> (c)].frozen)
+                    controls (c).freezeSeconds = controls (c).freezeSeconds.load() + static_cast<float> (count) / rate;
             processStep (in != nullptr ? in + start : nullptr, left != nullptr ? left + start : nullptr,
                          right != nullptr ? right + start : nullptr, count,
                          recordLeft != nullptr ? recordLeft + start : nullptr, recordRight != nullptr ? recordRight + start : nullptr);
         }
-        gateOpen = gate.isOpen();
-        for (std::size_t i = 0; i < superLayersLeft.size(); ++i)
+        for (int c = 0; c < numCopies; ++c)
         {
-            const auto layer = superFreeze.left (i);
-            superLayersLeft[i].hold = layer.hold;
-            superLayersLeft[i].fade = layer.fade;
+            auto& p = pedals[static_cast<std::size_t> (c)];
+            auto& report = controls (c);
+            report.gateOpen = p.gate.isOpen();
+            for (std::size_t i = 0; i < report.superLayersLeft.size(); ++i)
+            {
+                const auto layer = p.superFreeze.left (i);
+                report.superLayersLeft[i].hold = layer.hold;
+                report.superLayersLeft[i].fade = layer.fade;
+            }
         }
     }
 
@@ -268,18 +183,42 @@ public:
     }
 
 private:
-    static constexpr std::uint64_t orderBits = (std::uint64_t { 1 } << (4 * numUnits)) - 1;
-    static constexpr std::uint64_t bitOf (Unit unit) { return std::uint64_t { 1 } << (4 * numUnits + static_cast<std::size_t> (unit)); }
-    static constexpr std::uint64_t everything = ((std::uint64_t { 1 } << numUnits) - 1) << (4 * numUnits);
+    static constexpr std::size_t numItems = numCopies * numUnits - 1; // there's only one amp
 
-    /** Four bits a unit, the first one lowest, so that a whole order changes at once. Above them, a bit for each unit that's on the board. */
-    static constexpr std::uint64_t pack (const Order& o)
+    template <typename Type>
+    static std::vector<Type*> joined (std::vector<Type*> all, const std::vector<Type*>& first, const std::vector<Type*>& second)
     {
-        std::uint64_t packed = 0;
-        for (std::size_t i = 0; i < numUnits; ++i)
-            packed |= static_cast<std::uint64_t> (o[i]) << (4 * i);
-        return packed;
+        for (const auto* more : { &first, &second })
+            all.insert (all.end(), more->begin(), more->end());
+        return all;
     }
+
+    static std::uint8_t pack (Item item, bool isHere)
+    {
+        return static_cast<std::uint8_t> (static_cast<unsigned> (item.unit) | (item.copy != 0 ? 16u : 0u) | (isHere ? 32u : 0u));
+    }
+
+    /** Takes over a new board on the audio thread. If it's just being written, that waits for the next step. */
+    void receiveBoard()
+    {
+        const auto latest = version.load();
+        if (latest == received || (latest & 1u) != 0)
+            return;
+        std::array<std::uint8_t, numItems> packed {};
+        for (std::size_t i = 0; i < numItems; ++i)
+            packed[i] = published[i];
+        if (version.load() != latest)
+            return;
+
+        received = latest;
+        for (std::size_t i = 0; i < numItems; ++i)
+        {
+            wanted[i] = { static_cast<Unit> (packed[i] & 15u), (packed[i] & 16u) != 0 ? 1 : 0 };
+            placeInUse (wanted[i]) = (packed[i] & 32u) != 0;
+        }
+    }
+
+    bool& placeInUse (Item item) { return inUse[static_cast<std::size_t> (item.copy)][static_cast<std::size_t> (item.unit)]; }
 
     /** Fades an effect in and out, so its footswitch doesn't click. */
     struct Fade
@@ -334,26 +273,70 @@ private:
     /** Distortions next to each other, which share one trip to the higher sample rate and back. */
     struct DirtGroup
     {
-        std::array<Unit, 3> units {};
+        std::array<Item, 2 * numCopies + 1> items {};
         std::size_t size = 0;
         Oversampler oversampler;
         Fade fade;
     };
 
-    static bool isDirt (Unit u) { return u == Unit::overdrive || u == Unit::fuzz || u == Unit::amp; }
+    /** The workings of one of each pedal. */
+    struct Pedals
+    {
+        void prepare (double sampleRate)
+        {
+            gate.prepare (sampleRate);
+            for (auto& h : hiss)
+                h.prepare (sampleRate);
+            sustain.prepare (sampleRate);
+            octave.prepare (sampleRate);
+            overdrive.prepare (4.0 * sampleRate);
+            fuzz.prepare (4.0 * sampleRate);
+            modulation.prepare (sampleRate);
+            delay.prepare (sampleRate);
+            freeze.prepare (sampleRate);
+            superFreeze.prepare (sampleRate);
+            reverb.prepare (sampleRate);
+            delayTail.prepare (sampleRate);
+            reverbTail.prepare (sampleRate);
+            frozen = false;
+            freezeLevel = 0.0f;
+        }
 
-    Fade& fadeOf (Unit dirt) { return dirt == Unit::overdrive ? overdriveFade : dirt == Unit::fuzz ? fuzzFade : ampFade; }
+        NoiseGate gate;
+        std::array<HissFilter, 2> hiss;
+        Sustain sustain;
+        Octave octave;
+        Overdrive overdrive;
+        Fuzz fuzz;
+        Modulation modulation;
+        Delay delay;
+        Freeze freeze;
+        SuperFreeze superFreeze;
+        Reverb reverb;
+
+        Fade gateFade, sustainFade, octaveFade, overdriveFade, fuzzFade, modulationFade, delayFade, reverbFade;
+        Tail delayTail, reverbTail;
+        std::array<Glide, 21> glides;
+        bool frozen = false;
+        float freezeLevel = 0.0f, freezeGain = 1.0f, superGain = 1.0f, freezeStep = 0.0f, delayWet = 0.0f, reverbWet = 0.0f;
+    };
+
+    static bool isDirt (Item item) { return item.unit == Unit::overdrive || item.unit == Unit::fuzz || item.unit == Unit::amp; }
+
+    Pedals& pedalsOf (Item item) { return pedals[static_cast<std::size_t> (item.copy)]; }
+    Fade& fadeOf (Item dirt)
+    {
+        return dirt.unit == Unit::overdrive ? pedalsOf (dirt).overdriveFade : dirt.unit == Unit::fuzz ? pedalsOf (dirt).fuzzFade : ampFade;
+    }
 
     void arrange()
     {
-        arranged = wanted.load() & orderBits;
-        for (std::size_t i = 0; i < numUnits; ++i)
-            chain[i] = static_cast<Unit> ((arranged >> (4 * i)) & 15u);
+        chain = wanted;
         numGroups = 0;
         auto open = false;
-        for (const auto unit : chain)
+        for (const auto item : chain)
         {
-            if (! isDirt (unit))
+            if (! isDirt (item))
             {
                 open = false;
                 continue;
@@ -366,99 +349,112 @@ private:
                 ++numGroups;
             }
             auto& g = groups[numGroups - 1];
-            g.units[g.size++] = unit;
-            if (fadeOf (unit).isActive())
+            g.items[g.size++] = item;
+            if (fadeOf (item).isActive())
                 g.fade = { true, 1.0f }; // there's silence to start in, so no need to fade in
-            open = unit != Unit::amp; // the cabinet comes straight after the amp
+            open = item != Unit::amp; // the cabinet comes straight after the amp
         }
     }
 
     void updateSettings()
     {
+        receiveBoard();
         if (arrangeGain <= 0.0f)
             arrange();
-        const auto onBoard = wanted.load();
-        rearranging = (onBoard & orderBits) != arranged;
-        const auto uses = [onBoard] (Unit unit, const Switch& on) { return (onBoard & bitOf (unit)) != 0 && on.load(); };
+        rearranging = wanted != chain;
 
-        gate.setThreshold (gateThresholdDb.load());
-        gate.setRelease (1000.0f * gateTiming.seconds (now));
+        if (ampFade.set (placeInUse (Unit::amp) && ampOn.load()))         amp.reset();
+        if (cabinetFade.set (placeInUse (Unit::amp) && cabinetOn.load())) cabinet.reset();
+        std::array<float, 6> a {};
+        const std::array<float, 6> targets { ampGain.load(), ampBass.load(), ampMid.load(), ampTreble.load(), ampPresence.load(), ampLevelDb.load() };
+        for (std::size_t i = 0; i < a.size(); ++i)
+            a[i] = ampGlides[i].next (targets[i]);
+        if (ampFade.isActive())
+            amp.set (a[0], a[1], a[2], a[3], a[4], a[5]);
 
-        gateFade.set (uses (Unit::gate, gateOn));
-        if (sustainFade.set (uses (Unit::sustain, sustainOn)))     sustain.reset();
-        if (octaveFade.set (uses (Unit::octave, octaveOn)))       octave.reset();
-        if (overdriveFade.set (uses (Unit::overdrive, overdriveOn))) overdrive.reset();
-        if (fuzzFade.set (uses (Unit::fuzz, fuzzOn)))           fuzz.reset();
-        if (ampFade.set (uses (Unit::amp, ampOn)))             amp.reset();
-        if (cabinetFade.set (uses (Unit::amp, cabinetOn)))     cabinet.reset();
+        for (int c = 0; c < numCopies; ++c)
+            updatePedals (pedals[static_cast<std::size_t> (c)], controls (c));
+    }
 
-        auto g = glides.begin();
+    void updatePedals (Pedals& p, PedalControls& c)
+    {
+        const auto isHere = [this, &c] (Unit unit) { return placeInUse ({ unit, c.copy }); };
+        const auto uses = [&isHere] (Unit unit, const Switch& on) { return isHere (unit) && on.load(); };
+
+        p.gate.setThreshold (c.gateThresholdDb.load());
+        p.gate.setRelease (1000.0f * c.gateTiming.seconds (now));
+
+        p.gateFade.set (uses (Unit::gate, c.gateOn));
+        if (p.sustainFade.set (uses (Unit::sustain, c.sustainOn)))     p.sustain.reset();
+        if (p.octaveFade.set (uses (Unit::octave, c.octaveOn)))       p.octave.reset();
+        if (p.overdriveFade.set (uses (Unit::overdrive, c.overdriveOn))) p.overdrive.reset();
+        if (p.fuzzFade.set (uses (Unit::fuzz, c.fuzzOn)))           p.fuzz.reset();
+
+        auto g = p.glides.begin();
         const auto next = [&g] (float target) { return (g++)->next (target); };
-        const auto s1 = next (sustainAmount.load()), s2 = next (sustainLevelDb.load());
-        const auto o1 = next (octaveDry.load()), o2 = next (octaveDown.load());
-        const auto d1 = next (overdriveDrive.load()), d2 = next (overdriveTone.load()), d3 = next (overdriveLevelDb.load());
-        const auto f1 = next (fuzzAmount.load()), f2 = next (fuzzTone.load()), f3 = next (fuzzLevelDb.load());
-        const auto a1 = next (ampGain.load()), a2 = next (ampBass.load()), a3 = next (ampMid.load()), a4 = next (ampTreble.load()), a5 = next (ampPresence.load()), a6 = next (ampLevelDb.load());
-        const auto m1 = next (modulationSpeed.load()), m2 = next (modulationDepth.load());
-        const auto e1 = next (1000.0f * delayTiming.seconds (now)), e2 = next (delayRepeats.load()), e3 = next (delayTone.load()), e4 = next (delayMix.load());
-        const auto r1 = next (reverbTiming.seconds (now)), r2 = next (reverbTone.load()), r3 = next (reverbMix.load());
-        const auto z1 = next (freezeLevelDb.load()), z2 = next (superLevelDb.load());
+        const auto s1 = next (c.sustainAmount.load()), s2 = next (c.sustainLevelDb.load());
+        const auto o1 = next (c.octaveDry.load()), o2 = next (c.octaveDown.load());
+        const auto d1 = next (c.overdriveDrive.load()), d2 = next (c.overdriveTone.load()), d3 = next (c.overdriveLevelDb.load());
+        const auto f1 = next (c.fuzzAmount.load()), f2 = next (c.fuzzTone.load()), f3 = next (c.fuzzLevelDb.load());
+        const auto m1 = next (c.modulationSpeed.load()), m2 = next (c.modulationDepth.load());
+        const auto e1 = next (1000.0f * c.delayTiming.seconds (now)), e2 = next (c.delayRepeats.load()), e3 = next (c.delayTone.load()), e4 = next (c.delayMix.load());
+        const auto r1 = next (c.reverbTiming.seconds (now)), r2 = next (c.reverbTone.load()), r3 = next (c.reverbMix.load());
+        const auto z1 = next (c.freezeLevelDb.load()), z2 = next (c.superLevelDb.load());
 
-        if (sustainFade.isActive())   sustain.set (s1, s2);
-        if (octaveFade.isActive())    octave.set (0.1f * o1, 0.1f * o2);
-        if (overdriveFade.isActive()) overdrive.set (d1, d2, d3);
-        if (fuzzFade.isActive())      fuzz.set (f1, f2, f3);
-        if (ampFade.isActive())       amp.set (a1, a2, a3, a4, a5, a6);
+        if (p.sustainFade.isActive())   p.sustain.set (s1, s2);
+        if (p.octaveFade.isActive())    p.octave.set (0.1f * o1, 0.1f * o2);
+        if (p.overdriveFade.isActive()) p.overdrive.set (d1, d2, d3);
+        if (p.fuzzFade.isActive())      p.fuzz.set (f1, f2, f3);
 
-        if (modulationFade.set (uses (Unit::modulation, modulationOn))) modulation.reset();
-        if (modulationFade.isActive())
+        if (p.modulationFade.set (uses (Unit::modulation, c.modulationOn))) p.modulation.reset();
+        if (p.modulationFade.isActive())
         {
-            modulation.set (static_cast<Modulation::Type> (std::lround (modulationType.load())), m1, m2);
-            if (modulationTiming.synced.load())
+            p.modulation.set (static_cast<Modulation::Type> (std::lround (c.modulationType.load())), m1, m2);
+            if (c.modulationTiming.synced.load())
             {
-                const auto cycle = static_cast<double> (modulationTiming.beats (now.beatsPerBar));
-                modulation.follow (cycle * static_cast<double> (now.beatSeconds), now.beat / cycle);
+                const auto cycle = static_cast<double> (c.modulationTiming.beats (now.beatsPerBar));
+                p.modulation.follow (cycle * static_cast<double> (now.beatSeconds), now.beat / cycle);
             }
         }
 
         // These two fade their input, not their output, so that they ring on when switched off.
-        delayFade.set (uses (Unit::delay, delayOn));
-        reverbFade.set (uses (Unit::reverb, reverbOn));
-        const auto delayStarts = delayTail.set (delayFade.isActive());
-        if (delayTail.isActive())
-            delay.set (e1, e2, e3);
+        p.delayFade.set (uses (Unit::delay, c.delayOn));
+        p.reverbFade.set (uses (Unit::reverb, c.reverbOn));
+        const auto delayStarts = p.delayTail.set (p.delayFade.isActive());
+        if (p.delayTail.isActive())
+            p.delay.set (e1, e2, e3);
         if (delayStarts)
-            delay.reset();
-        if (reverbTail.set (reverbFade.isActive()))
-            reverb.reset();
-        if (reverbTail.isActive())
-            reverb.set (r1, r2);
-        delayWet = 0.1f * e4;
-        reverbWet = 0.1f * r3;
+            p.delay.reset();
+        if (p.reverbTail.set (p.reverbFade.isActive()))
+            p.reverb.reset();
+        if (p.reverbTail.isActive())
+            p.reverb.set (r1, r2);
+        p.delayWet = 0.1f * e4;
+        p.reverbWet = 0.1f * r3;
 
-        freezeGain = toGain (z1);
-        const auto hold = uses (Unit::freeze, freezeOn);
-        if (hold && ! frozen)
+        p.freezeGain = toGain (z1);
+        const auto hold = uses (Unit::freeze, c.freezeOn);
+        if (hold && ! p.frozen)
         {
-            if (freezeLevel <= 0.0f)
-                freeze.reset();
-            freeze.capture();
-            freezeSeconds = 0.0f;
+            if (p.freezeLevel <= 0.0f)
+                p.freeze.reset();
+            p.freeze.capture();
+            c.freezeSeconds = 0.0f;
         }
-        if (addRequested.exchange (false) && hold && frozen)
-            freeze.add();
-        frozen = hold;
+        if (c.addRequested.exchange (false) && hold && p.frozen)
+            p.freeze.add();
+        p.frozen = hold;
 
-        superGain = toGain (z2);
-        superFreeze.set (superHoldTiming.seconds (now), superFadeTiming.seconds (now));
-        const auto superIsHere = (onBoard & bitOf (Unit::superFreeze)) != 0;
-        if (superCleared.exchange (false) || ! superIsHere)
-            superFreeze.release();
-        if (superTriggered.exchange (false) && superIsHere)
-            superFreeze.trigger();
-        superLayers = superFreeze.layers();
-        freezeLayers = hold ? freeze.layers() : 0;
-        freezeStep = 1.0f / (std::max (0.05f, freezeTiming.seconds (now)) * rate);
+        p.superGain = toGain (z2);
+        p.superFreeze.set (c.superHoldTiming.seconds (now), c.superFadeTiming.seconds (now));
+        const auto superIsHere = isHere (Unit::superFreeze);
+        if (c.superCleared.exchange (false) || ! superIsHere)
+            p.superFreeze.release();
+        if (c.superTriggered.exchange (false) && superIsHere)
+            p.superFreeze.trigger();
+        c.superLayers = p.superFreeze.layers();
+        c.freezeLayers = hold ? p.freeze.layers() : 0;
+        p.freezeStep = 1.0f / (std::max (0.05f, c.freezeTiming.seconds (now)) * rate);
     }
 
     void processStep (const float* in, float* left, float* right, int numSamples, float* recordLeft, float* recordRight)
@@ -481,11 +477,11 @@ private:
         }
 
         std::size_t group = 0;
-        for (std::size_t i = 0; i < numUnits; ++i)
+        for (std::size_t i = 0; i < chain.size(); ++i)
         {
             if (! isDirt (chain[i]))
             {
-                processUnit (chain[i], numSamples);
+                processPedal (chain[i].unit, pedalsOf (chain[i]), numSamples);
                 continue;
             }
             auto& g = groups[group++];
@@ -537,24 +533,25 @@ private:
     {
         auto active = false;
         for (std::size_t i = 0; i < g.size; ++i)
-            active = active || fadeOf (g.units[i]).isActive();
+            active = active || fadeOf (g.items[i]).isActive();
         if (g.fade.set (active))
             g.oversampler.reset();
 
         forEach (numSamples, g.fade, [&] (Stereo s)
         {
             for (std::size_t i = 0; i < g.size; ++i)
-                fadeOf (g.units[i]).advance (fadeStep);
+                fadeOf (g.items[i]).advance (fadeStep);
             return both (g.oversampler.process (middle (s), [&] (float x)
             {
                 for (std::size_t i = 0; i < g.size; ++i)
                 {
-                    const auto& fade = fadeOf (g.units[i]);
+                    const auto& fade = fadeOf (g.items[i]);
                     if (! fade.isActive())
                         continue;
-                    const auto wet = g.units[i] == Unit::overdrive ? overdrive.process (x)
-                                   : g.units[i] == Unit::fuzz      ? fuzz.process (x)
-                                                                   : amp.process (x);
+                    auto& p = pedalsOf (g.items[i]);
+                    const auto wet = g.items[i].unit == Unit::overdrive ? p.overdrive.process (x)
+                                   : g.items[i].unit == Unit::fuzz      ? p.fuzz.process (x)
+                                                                        : amp.process (x);
                     x = fade.blend (x, wet);
                 }
                 return x;
@@ -562,44 +559,44 @@ private:
         });
     }
 
-    void processUnit (Unit unit, int numSamples)
+    void processPedal (Unit unit, Pedals& p, int numSamples)
     {
         switch (unit)
         {
             case Unit::gate:
-                forEach (numSamples, gateFade, [this] (Stereo s)
+                forEach (numSamples, p.gateFade, [&p] (Stereo s)
                 {
-                    const auto resting = ! gate.isOpen();
-                    s = { hiss[0].process (s.left, resting), hiss[1].process (s.right, resting) };
-                    const auto gain = gate.gainFor (middle (s));
+                    const auto resting = ! p.gate.isOpen();
+                    s = { p.hiss[0].process (s.left, resting), p.hiss[1].process (s.right, resting) };
+                    const auto gain = p.gate.gainFor (middle (s));
                     return Stereo { s.left * gain, s.right * gain };
                 });
                 break;
 
             case Unit::sustain:
-                forEach (numSamples, sustainFade, [this] (Stereo s)
+                forEach (numSamples, p.sustainFade, [&p] (Stereo s)
                 {
-                    const auto gain = sustain.gainFor (middle (s));
+                    const auto gain = p.sustain.gainFor (middle (s));
                     return Stereo { s.left * gain, s.right * gain };
                 });
                 break;
 
             case Unit::octave:
-                forEach (numSamples, octaveFade, [this] (Stereo s) { return both (octave.process (middle (s))); });
+                forEach (numSamples, p.octaveFade, [&p] (Stereo s) { return both (p.octave.process (middle (s))); });
                 break;
 
             case Unit::modulation:
-                forEach (numSamples, modulationFade, [this] (Stereo s) { return modulation.process (middle (s)); });
+                forEach (numSamples, p.modulationFade, [&p] (Stereo s) { return p.modulation.process (middle (s)); });
                 break;
 
             case Unit::freeze:
                 for (int i = 0; i < numSamples; ++i)
                 {
                     auto& s = block[static_cast<std::size_t> (i)];
-                    freeze.listen (middle (s));
-                    freezeLevel = frozen ? std::min (1.0f, freezeLevel + freezeStep) : std::max (0.0f, freezeLevel - freezeStep);
-                    if (freezeLevel > 0.0f)
-                        s = add (s, freeze.process(), freezeLevel * freezeGain);
+                    p.freeze.listen (middle (s));
+                    p.freezeLevel = p.frozen ? std::min (1.0f, p.freezeLevel + p.freezeStep) : std::max (0.0f, p.freezeLevel - p.freezeStep);
+                    if (p.freezeLevel > 0.0f)
+                        s = add (s, p.freeze.process(), p.freezeLevel * p.freezeGain);
                 }
                 break;
 
@@ -607,18 +604,18 @@ private:
                 for (int i = 0; i < numSamples; ++i)
                 {
                     auto& s = block[static_cast<std::size_t> (i)];
-                    superFreeze.listen (middle (s));
-                    if (superFreeze.isActive())
-                        s = add (s, superFreeze.process(), superGain);
+                    p.superFreeze.listen (middle (s));
+                    if (p.superFreeze.isActive())
+                        s = add (s, p.superFreeze.process(), p.superGain);
                 }
                 break;
 
             case Unit::delay:
-                ringOn (numSamples, delay, delayFade, delayTail, delayWet);
+                ringOn (numSamples, p.delay, p.delayFade, p.delayTail, p.delayWet);
                 break;
 
             case Unit::reverb:
-                ringOn (numSamples, reverb, reverbFade, reverbTail, reverbWet);
+                ringOn (numSamples, p.reverb, p.reverbFade, p.reverbTail, p.reverbWet);
                 break;
 
             case Unit::overdrive:
@@ -660,38 +657,30 @@ private:
         while (value > current && ! peak.compare_exchange_weak (current, value)) {}
     }
 
-    NoiseGate gate;
-    std::array<HissFilter, 2> hiss;
-    Sustain sustain;
-    Octave octave;
-    Overdrive overdrive;
-    Fuzz fuzz;
+    std::array<Pedals, numCopies> pedals;
     Amp amp;
     Cabinet cabinet;
-    Modulation modulation;
-    Delay delay;
-    Freeze freeze;
-    SuperFreeze superFreeze;
-    Reverb reverb;
+    Fade ampFade, cabinetFade;
+    std::array<Glide, 6> ampGlides;
 
-    Fade gateFade, sustainFade, octaveFade, overdriveFade, fuzzFade, ampFade, cabinetFade, modulationFade, delayFade, reverbFade;
-    Tail delayTail, reverbTail;
+    Items onBoard;
+    // On its way to the audio thread: every item in order, with a bit for whether it's on the board
+    std::array<std::atomic<std::uint8_t>, numItems> published {};
+    std::atomic<unsigned> version { 0 };
+    // From here on it's the audio thread's own
+    unsigned received = 0;
+    std::array<Item, numItems> wanted {}, chain {};
+    std::array<std::array<bool, numUnits>, numCopies> inUse {};
 
     static constexpr std::size_t stepLength = 32;
     std::array<Stereo, stepLength> block;
-    Order chain = usualOrder;
-    std::array<DirtGroup, 3> groups;
+    std::array<DirtGroup, 2 * numCopies + 1> groups;
     std::size_t numGroups = 0;
-    std::atomic<std::uint64_t> wanted { pack (usualOrder) | everything };
-    std::uint64_t arranged = 0;
     bool rearranging = false;
     float arrangeGain = 1.0f;
-    std::array<Glide, 27> glides;
-    std::atomic<bool> addRequested { false }, superTriggered { false }, superCleared { false };
-    bool frozen = false;
     Tempo now;
     std::atomic<double> beat { 0.0 }, wantedBeat { -1.0 };
-    float rate = 44100.0f, freezeLevel = 0.0f, freezeGain = 1.0f, superGain = 1.0f, freezeStep = 0.0f, delayWet = 0.0f, reverbWet = 0.0f;
+    float rate = 44100.0f;
     float smoothing = 0.0f, fadeStep = 0.0f, trim = 0.0f, output = 0.0f;
     std::atomic<float> inputPeak { 0.0f }, outputPeak { 0.0f }, ampDrive { 0.0f };
 };

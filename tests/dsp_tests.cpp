@@ -2,8 +2,11 @@
 #include "dsp/Tuner.h"
 
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <random>
+#include <set>
+#include <string>
 #include <vector>
 
 namespace
@@ -232,12 +235,23 @@ void testOctave()
         check (levelAt (y, hz, 44100.0) > 0.05, "a power chord keeps all its notes", hz);
 }
 
+/** Two of each pedal, and the amp. */
+rack::Engine::Items everything()
+{
+    rack::Engine::Items items;
+    for (auto unit : rack::Engine::usualOrder)
+        for (int copy = 0; copy < rack::Engine::copiesOf (unit); ++copy)
+            items.emplace_back (unit, copy);
+    return items;
+}
+
 void testPedals()
 {
     // Any setting of any pedal must stay finite and in range, and footswitches must not click.
     const auto engine = std::make_unique<rack::Engine>();
     engine->prepare (44100.0);
     engine->outputDb = 0.0f;
+    engine->setBoard (everything());
     const auto note = pluck (82.41, 44100.0, 1.0);
     std::vector<float> y (note.size());
     std::mt19937 random (4);
@@ -490,12 +504,9 @@ void testOrder()
 {
     using Unit = rack::Engine::Unit;
     const auto engine = std::make_unique<rack::Engine>();
-    check (engine->order() == rack::Engine::usualOrder, "starts in the usual order");
-    auto broken = rack::Engine::usualOrder;
-    broken[3] = Unit::gate;
-    check (! engine->setOrder (broken) && engine->order() == rack::Engine::usualOrder, "an order with a missing pedal is ignored");
+    check (engine->board() == rack::Engine::usualBoard(), "starts in the usual order");
 
-    // Any order must work, also when it changes in the middle of a note.
+    // Any order of two of each pedal must work, also when it changes in the middle of a note.
     engine->prepare (44100.0);
     engine->outputDb = 0.0f;
     for (auto* s : engine->switches)
@@ -504,11 +515,11 @@ void testOrder()
     const auto note = pluck (82.41, 44100.0, 1.0);
     std::vector<float> left (4410), right (4410);
     std::mt19937 random (7);
-    auto order = rack::Engine::usualOrder;
+    auto order = everything();
     for (int round = 0; round < 60; ++round)
     {
         std::shuffle (order.begin(), order.end(), random);
-        check (engine->setOrder (order) && engine->order() == order, "takes any order", round);
+        check (engine->setBoard (order) && engine->board() == order, "takes any order", round);
         engine->process (note.data() + (round % 8) * 4410, left.data(), right.data(), 4410);
         auto loudest = 0.0f;
         for (std::size_t i = 0; i < left.size(); ++i)
@@ -527,7 +538,7 @@ void testOrder()
         e->modulationType = 2.0f;
         e->modulationDepth = 6.0f;
         if (fuzzLast)
-            e->setOrder ({ Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::modulation, Unit::fuzz, Unit::amp,
+            e->setBoard ({ Unit::gate, Unit::sustain, Unit::octave, Unit::overdrive, Unit::modulation, Unit::fuzz, Unit::amp,
                            Unit::superFreeze, Unit::freeze, Unit::delay, Unit::reverb });
         e->prepare (44100.0);
         const auto x = sine (110.0, 44100.0, 3.0, 0.2);
@@ -556,7 +567,7 @@ void testOrder()
     const auto x = sine (110.0, 44100.0, 1.0, 0.5);
     std::vector<float> y (x.size());
     plain->process (x.data(), y.data(), nullptr, 22050);
-    plain->setOrder (order);
+    plain->setBoard (order);
     plain->process (x.data() + 22050, y.data() + 22050, nullptr, 22050);
     auto steepest = 0.0f;
     for (std::size_t i = 20000; i < 30000; ++i)
@@ -568,10 +579,10 @@ void testBoard()
 {
     using Unit = rack::Engine::Unit;
     const auto engine = std::make_unique<rack::Engine>();
-    check (engine->board().size() == rack::Engine::numUnits, "starts with everything on the board");
-    check (! engine->setBoard ({ Unit::fuzz, Unit::amp, Unit::fuzz })
-               && engine->board().size() == rack::Engine::numUnits, "a board with a pedal twice is ignored");
-    const std::vector<Unit> small { Unit::fuzz, Unit::gate, Unit::amp, Unit::reverb };
+    check (engine->board().size() == rack::Engine::numUnits, "starts with one of everything on the board");
+    check (! engine->setBoard ({ Unit::fuzz, Unit::amp, Unit::fuzz }) && ! engine->setBoard ({ Unit::fuzz, { Unit::fuzz, 2 } }) && ! engine->setBoard ({ { Unit::amp, 1 } })
+               && engine->board().size() == rack::Engine::numUnits, "a board with the very same pedal twice, a third one or a second amp is ignored");
+    const rack::Engine::Items small { Unit::fuzz, Unit::gate, Unit::amp, Unit::reverb };
     check (engine->setBoard (small) && engine->board() == small, "a small board keeps its order");
 
     // On the shelf a pedal is as good as switched off.
@@ -582,7 +593,7 @@ void testBoard()
             *s = false;
         if (shelved)
         {
-            e->setBoard (withAmp ? std::vector<Unit> { Unit::amp } : std::vector<Unit> {});
+            e->setBoard (withAmp ? rack::Engine::Items { Unit::amp } : rack::Engine::Items {});
             for (auto* s : e->switches)
                 *s = s != &e->muted && (! withAmp || (s != &e->ampOn && s != &e->cabinetOn));
             e->freezeOn = true;
@@ -616,6 +627,84 @@ void testBoard()
     for (std::size_t i = 15000; i < 40000; ++i)
         (i < 22050 ? before : after) = std::max (i < 22050 ? before : after, std::abs (y[i] - y[i - 1]));
     check (after < 1.3f * std::max (before, 0.0047f), "taking a pedal off doesn't click", after / before);
+}
+
+/** The second of a pedal has knobs, a footswitch and a memory of its own. */
+void testTwoOfAKind()
+{
+    using Unit = rack::Engine::Unit;
+    using Items = rack::Engine::Items;
+    const auto note = sine (110.0, 44100.0, 1.0, 0.1);
+    std::vector<float> right;
+    const auto difference = [] (const std::vector<float>& a, const std::vector<float>& b)
+    {
+        auto most = 0.0f;
+        for (std::size_t i = a.size() / 2; i < a.size(); ++i)
+            most = std::max (most, std::abs (a[i] - b[i]));
+        return most;
+    };
+    const auto play = [&] (const Items& items, const std::function<void (rack::Engine&)>& set)
+    {
+        const auto e = cleanEngine();
+        e->setBoard (items);
+        set (*e);
+        e->prepare (44100.0);
+        return through (*e, note, right);
+    };
+
+    const auto one = play ({ Unit::fuzz }, [] (auto& e) { e.fuzzOn = true; });
+    const auto other = play ({ { Unit::fuzz, 1 } }, [] (auto& e) { e.second.fuzzOn = true; });
+    check (difference (one, other) < 1.0e-6f, "the second fuzz sounds like the first", difference (one, other));
+    const auto both = play ({ Unit::fuzz, { Unit::fuzz, 1 } }, [] (auto& e) { e.fuzzOn = true; e.second.fuzzOn = true; });
+    check (difference (one, both) > 0.05f, "two in a row are more than one", difference (one, both));
+    const auto bypassed = play ({ Unit::fuzz, { Unit::fuzz, 1 } }, [] (auto& e) { e.fuzzOn = true; });
+    check (difference (one, bypassed) < 1.0e-6f, "each has its own footswitch", difference (one, bypassed));
+    const auto shelved = play ({ Unit::fuzz }, [] (auto& e) { e.fuzzOn = true; e.second.fuzzOn = true; });
+    check (difference (one, shelved) < 1.0e-6f, "the second is silent on the shelf", difference (one, shelved));
+
+    // One up and one down
+    const auto louder = [] (auto& e) { e.sustainOn = true; e.second.sustainOn = true; e.sustainAmount = 0.0f; e.second.sustainAmount = 0.0f; e.sustainLevelDb = 6.0f; e.second.sustainLevelDb = -12.0f; };
+    const auto up = levelAt (play ({ Unit::sustain }, louder), 110.0, 44100.0), down = levelAt (play ({ { Unit::sustain, 1 } }, louder), 110.0, 44100.0);
+    const auto together = levelAt (play ({ { Unit::sustain, 1 }, Unit::sustain }, louder), 110.0, 44100.0);
+    check (up > 5.0 * down && together > 1.5 * down && together < 0.6 * up, "each has its own knobs", together);
+
+    // One freeze holds a note while the other holds a fifth, and lets go of it.
+    const std::vector<float> silence (44100);
+    const auto low = sine (220.0, 44100.0, 1.0, 0.2), high = sine (330.0, 44100.0, 1.0, 0.2);
+    const auto partial = [] (const std::vector<float>& y, double hz)
+    {
+        auto sum = 0.0;
+        for (auto i = y.begin(); y.end() - i >= 4410; i += 4410)
+            sum += std::pow (levelAt ({ i, i + 4410 }, hz, 44100.0), 2.0) / 10.0;
+        return std::sqrt (sum);
+    };
+    const auto e = cleanEngine();
+    e->setBoard ({ { Unit::freeze, 1 }, Unit::freeze });
+    e->freezeFade = 0.0f;
+    e->second.freezeFade = 0.0f;
+    e->freezeLevelDb = 0.0f;
+    e->second.freezeLevelDb = 0.0f;
+    through (*e, silence, right);
+    through (*e, low, right);
+    e->freezeOn = true;
+    through (*e, silence, right);
+    through (*e, high, right);
+    e->second.freezeOn = true;
+    through (*e, silence, right);
+    auto y = through (*e, silence, right);
+    check (partial (y, 220.0) > 0.05 && partial (y, 330.0) > 0.05 && e->freezeLayers.load() == 1 && e->second.freezeLayers.load() == 1, "two freezes hold a note each", partial (y, 330.0));
+    e->freezeOn = false;
+    through (*e, silence, right);
+    y = through (*e, silence, right);
+    check (partial (y, 220.0) < 0.005 && partial (y, 330.0) > 0.05, "and let go one at a time", partial (y, 220.0));
+
+    // Saved settings go by these names, so they must all differ, and the first ones stay as they were.
+    std::set<std::string> ids;
+    for (const auto* p : e->parameters)
+        ids.insert (p->id);
+    for (const auto* s : e->switches)
+        ids.insert (s->id);
+    check (ids.size() == e->parameters.size() + e->switches.size() && ids.count ("fuzzTone") == 1 && ids.count ("fuzzTone2") == 1 && ids.count ("delaySync2") == 1, "every knob has a name of its own");
 }
 
 void testTempo()
@@ -732,6 +821,7 @@ int main()
     testSuperFreeze();
     testOrder();
     testBoard();
+    testTwoOfAKind();
     testTempo();
     std::printf (failures == 0 ? "all passed\n" : "%d failed\n", failures);
     return failures == 0 ? 0 : 1;
