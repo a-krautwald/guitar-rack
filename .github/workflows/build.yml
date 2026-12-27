@@ -42,17 +42,65 @@ jobs:
           $snapshot = Start-Process "build/ui_snapshot_artefacts/Release/ui_snapshot.exe" "dist/window.png" -Wait -PassThru -NoNewWindow
           if ($snapshot.ExitCode -ne 0) { throw "Snapshot failed" }
       - name: Package
+        id: package
         shell: pwsh
         run: |
+          $version = [regex]::Match((Get-Content CMakeLists.txt -Raw), 'project\(GuitarRack VERSION ([\d.]+)').Groups[1].Value
+          if (-not $version) { throw "No version in CMakeLists.txt" }
+          "name=GuitarRack-$version-windows-x64" >> $env:GITHUB_OUTPUT
           New-Item -ItemType Directory package | Out-Null
           Copy-Item "build/GuitarRack_artefacts/Release/Guitar Rack.exe", LICENSE, README.md package
           New-Item -ItemType Directory package/fonts | Out-Null
           Copy-Item assets/fonts/*.txt package/fonts
+          # Libraries that JUCE bundles, whose licences ask to go along with the app.
+          $modules = (Resolve-Path build/_deps/juce-src/modules).Path
+          New-Item -ItemType Directory package/third-party | Out-Null
+          Copy-Item "$modules/juce_graphics/image_formats/jpglib/README" package/third-party/jpglib.txt
+          Get-ChildItem $modules -Recurse -File |
+            Where-Object { $_.Name -match '^(LICEN[SC]E|COPYING|Flac Licence)' } |
+            Where-Object { $_.FullName -notmatch 'juce_audio_plugin_client|juce_javascript|juce_box2d|oboe|webview-interop' } |
+            ForEach-Object {
+              $folder = $_.Directory.FullName.Substring($modules.Length + 1) -replace '[\\/]', '-' -replace '^juce_', ''
+              Copy-Item $_.FullName "package/third-party/$folder-$($_.BaseName).txt"
+            }
+          $found = Get-ChildItem package/third-party
+          $found.Name
+          foreach ($library in 'asio', 'zlib', 'pnglib', 'libwebp', 'jpglib', 'harfbuzz', 'sheenbidi', 'lunasvg', 'plutovg', 'flac', 'ogg', 'vorbis', 'opus', 'VST3_SDK', 'lilv') {
+            if (-not ($found.Name -match $library)) { throw "No licence found for $library" }
+          }
       - uses: actions/upload-artifact@v4
         with:
-          name: GuitarRack-0.12.0-windows-x64
+          name: ${{ steps.package.outputs.name }}
           path: package
       - uses: actions/upload-artifact@v4
         with:
           name: window-snapshot
           path: dist
+
+  # Publishes a version once it reaches main, if docs/releases has notes for it and it isn't out yet.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [tests, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: GuitarRack-*
+          path: download
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -nE 's/^project\(GuitarRack VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          notes="docs/releases/$version.md"
+          name="GuitarRack-$version-windows-x64"
+          test -f "download/$name/Guitar Rack.exe"
+          if [ ! -f "$notes" ]; then echo "No $notes, so nothing to publish"; exit 0; fi
+          published=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          if grep -qxF "v$version" <<< "$published"; then echo "v$version is already out"; exit 0; fi
+          (cd "download/$name" && zip -r "../../$name.zip" .)
+          gh release create "v$version" "$name.zip" --target "$GITHUB_SHA" \
+            --title "Guitar Rack $version" --notes-file "$notes"
