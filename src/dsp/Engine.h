@@ -172,13 +172,15 @@ public:
     /** How hard the amp was driven since the last call, from 0 to about 1. */
     float takeAmpDrive()   { return ampDrive.exchange (0.0f); }
 
-    /** Transparent up to -2 dBFS, then rounds off so that nothing leaves above full scale. */
+    /** Transparent up to -2 dBFS, then rounds off so that nothing leaves above full scale. Invalid samples become silence. */
     static float limit (float x)
     {
         constexpr float knee = 0.8f;
         const auto level = std::abs (x);
         if (level <= knee)
             return x;
+        if (! std::isfinite (x))
+            return 0.0f;
         return std::copysign (knee + (1.0f - knee) * std::tanh ((level - knee) / (1.0f - knee)), x);
     }
 

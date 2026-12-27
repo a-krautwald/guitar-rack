@@ -103,8 +103,10 @@ public:
     void paint (juce::Graphics&) override;
 
 private:
+    static constexpr int segments = 24; // the top one shows clipping
+
+    int litSegments = 0, clipFrames = 0;
     float shownDb = -80.0f;
-    int clipFrames = 0;
 };
 
 class TunerPedal final : public juce::Component
@@ -317,6 +319,7 @@ private:
     void chooseOutput();
     void updateNotice();
     void toggleRecording();
+    void stopRecording();
     void updateRecording();
     void showAudioSettings();
     void updateDeviceInfo();

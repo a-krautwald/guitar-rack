@@ -296,13 +296,17 @@ void LevelMeter::update (float peak)
 {
     const auto db = juce::Decibels::gainToDecibels (peak, -80.0f);
     shownDb = juce::jmax (db, shownDb - 1.2f);
+    const auto wasClipping = clipFrames > 0;
     clipFrames = peak >= 0.99f ? 45 : juce::jmax (0, clipFrames - 1);
-    repaint();
+
+    // From -60 dB at the bottom to 0 dB at the top
+    const auto lit = juce::jlimit (0, segments - 1, 1 + static_cast<int> (std::floor (juce::jmap (shownDb, -60.0f, 0.0f, 0.0f, segments - 1.0f))));
+    if (std::exchange (litSegments, lit) != lit || wasClipping != (clipFrames > 0))
+        repaint();
 }
 
 void LevelMeter::paint (juce::Graphics& g)
 {
-    constexpr int segments = 24;
     const auto r = getLocalBounds().toFloat();
     const auto step = r.getHeight() / segments;
     g.setColour (juce::Colour (0xff060506));
@@ -312,7 +316,7 @@ void LevelMeter::paint (juce::Graphics& g)
     {
         const auto db = juce::jmap (static_cast<float> (i), 0.0f, segments - 1.0f, -60.0f, 0.0f);
         const auto isTop = i == segments - 1;
-        const auto lit = isTop ? clipFrames > 0 : shownDb >= db;
+        const auto lit = isTop ? clipFrames > 0 : i < litSegments;
         const auto colour = isTop ? red : db > -12.0f ? amber : bone;
         const auto segment = juce::Rectangle<float> (r.getX(), r.getBottom() - step * static_cast<float> (i + 1), r.getWidth(), step).reduced (4.0f, 2.0f);
         g.setColour (lit ? colour : colour.withAlpha (0.10f));
@@ -907,7 +911,9 @@ void MainComponent::paint (juce::Graphics& g)
         g.setFont (look::label (18.0f));
         g.drawFittedText (isTarget ? "Here" : "Drag a pedal here, or click one on the shelf", space.toNearestInt().reduced (8).removeFromTop (90), juce::Justification::centred, 2);
     }
-    drawSignalPath (g);
+    const auto cables = juce::Rectangle<int>::leftTopRightBottom (inputStrip.getRight(), rowTops[0], outputStrip.getX(), rowTops[1] + pedalHeight).expanded (8);
+    if (g.clipRegionIntersects (cables)) // not when only a meter is redrawn
+        drawSignalPath (g);
 
     g.setColour (bone);
     g.setFont (look::title (25.0f));
@@ -1576,12 +1582,7 @@ void MainComponent::setFullScreen (bool nowFullScreen)
 void MainComponent::toggleRecording()
 {
     if (recorder.isRecording())
-    {
-        recorder.stop();
-        if (recorder.lostAudio())
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Some of the recording is missing",
-                                                    "The disk couldn't keep up.", {}, this);
-    }
+        stopRecording();
     else
     {
         const auto hasSoundcard = devices == nullptr || devices->getCurrentAudioDevice() != nullptr;
@@ -1592,11 +1593,24 @@ void MainComponent::toggleRecording()
     updateRecording();
 }
 
+void MainComponent::stopRecording()
+{
+    recorder.stop();
+    if (recorder.diskFailed())
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "The recording stopped early",
+                                                "It couldn't be written to the disk, which may be full. What was recorded before that is kept.", {}, this);
+    else if (recorder.lostAudio())
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Some of the recording is missing",
+                                                "The disk couldn't keep up.", {}, this);
+}
+
 void MainComponent::updateRecording()
 {
     // A recording can't change sample rate halfway through.
     if (recorder.isRecording() && ! juce::exactlyEqual (recorder.sampleRate(), deviceSampleRate.load()))
         recorder.stop();
+    if (recorder.isRecording() && recorder.diskFailed())
+        stopRecording();
 
     const auto seconds = static_cast<int> (recorder.seconds());
     record.setToggleState (recorder.isRecording(), juce::dontSendNotification);

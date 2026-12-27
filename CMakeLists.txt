@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-project(GuitarRack VERSION 0.14.0 LANGUAGES C CXX)
+project(GuitarRack VERSION 0.14.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,7 +23,7 @@ if(GUITAR_RACK_BUILD_APP)
         include(FetchContent)
         FetchContent_Declare(JUCE
             GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-            GIT_TAG 9.0.7
+            GIT_TAG ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a # 9.0.7. A tag could be moved to other code
             GIT_SHALLOW TRUE)
         FetchContent_MakeAvailable(JUCE)
     endif()
@@ -60,6 +60,10 @@ if(GUITAR_RACK_BUILD_APP)
         COMPANY_NAME "Guitar Rack")
     target_sources(GuitarRack PRIVATE src/app/Main.cpp)
     target_link_libraries(GuitarRack PRIVATE rack_app)
+    if(MSVC)
+        # Windows' own DLLs come from System32 only, so that a planted one next to the app isn't loaded.
+        target_link_options(GuitarRack PRIVATE /DEPENDENTLOADFLAG:0x800)
+    endif()
 
     # Runs the real window against simulated soundcards.
     juce_add_console_app(app_tests)

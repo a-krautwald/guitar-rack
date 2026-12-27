@@ -436,6 +436,10 @@ void testEngine()
     }
     check (finite, "a bad input sample doesn't spread");
     check (loudest <= 1.0f, "output never exceeds full scale", loudest);
+
+    engine->outputDb = std::nanf ("");
+    check (engine->outputDb.load() == 12.0f, "a knob ignores what isn't a number");
+    check (rack::Engine::limit (std::nanf ("")) == 0.0f && rack::Engine::limit (HUGE_VALF) == 0.0f, "invalid samples become silence");
 }
 
 void testSuperFreeze()

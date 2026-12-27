@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <cmath>
 #include <initializer_list>
 #include <vector>
 
@@ -16,7 +17,8 @@ struct Parameter
         : id (i), name (n), unit (u), min (lo), max (hi), defaultValue (def), choices (names), value (def) {}
 
     float load() const          { return value.load (std::memory_order_relaxed); }
-    void operator= (float v)    { value.store (v, std::memory_order_relaxed); }
+    /** Ignores anything that isn't a number, which would silence the sound for good. */
+    void operator= (float v)    { if (std::isfinite (v)) value.store (v, std::memory_order_relaxed); }
 
     const char* const id;
     const char* const name;

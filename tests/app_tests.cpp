@@ -367,6 +367,14 @@ void testRecording()
         s.run (0.1);
         juce::Thread::sleep (5); // the simulated soundcard runs faster than real time
     }
+    double secondsSoFar = 0.0;
+    int channelsSoFar = 0;
+    for (int i = 0; i < 100 && secondsSoFar < 1.0; ++i)
+    {
+        juce::Thread::sleep (20);
+        loudest (s.window.recorder.file(), secondsSoFar, channelsSoFar);
+    }
+    check (secondsSoFar >= 1.0, "the file can already be opened while it's being recorded, as after a crash");
     s.window.record.onClick();
 
     const auto wet = s.window.recorder.file();
@@ -379,6 +387,19 @@ void testRecording()
     check (std::abs (wetPeak - 0.4f) < 0.01f, "the main file has the processed sound, whatever the mute and output level");
     check (wetChannels == 2 && dryChannels == 1, "the main file is stereo, the dry one mono");
     check (std::abs (dryPeak - 0.2f) < 0.001f, "the dry file has the guitar alone");
+    check (! s.window.recorder.diskFailed(), "the disk is fine");
+
+    // What a full disk leaves behind: less sound than the header says.
+    const auto cut = wet.getSiblingFile ("cut.wav");
+    juce::MemoryBlock whole;
+    wet.loadFileAsData (whole);
+    whole.setSize (104 + 6 * 48000 + 5); // a second, and a bit of a sample
+    cut.replaceWithData (whole.getData(), whole.getSize());
+    Recorder::fitLength (cut);
+    double cutSeconds = 0.0;
+    int cutChannels = 0;
+    loudest (cut, cutSeconds, cutChannels);
+    check (juce::exactlyEqual (cutSeconds, 1.0) && cutChannels == 2, "a recording that was cut off by a full disk still opens");
 }
 
 void snapshot (MainComponent& window, const juce::String& suffix)
@@ -404,6 +425,13 @@ void testSettingsAreKept()
     MainComponent window (settings, nullptr);
     check (std::abs (window.engine.fuzzTone.load() - 8.5f) < 0.01f && window.engine.octaveOn.load() && ! window.engine.cabinetOn.load(),
            "knobs and pedals are remembered");
+    {
+        juce::TemporaryFile damagedFile;
+        juce::PropertiesFile damaged (damagedFile.getFile(), {});
+        damaged.setValue ("outputLevel", "nan");
+        MainComponent other (damaged, nullptr);
+        check (juce::exactlyEqual (other.engine.outputDb.load(), other.engine.outputDb.defaultValue), "a damaged setting falls back to the usual one");
+    }
     check (window.keyPressed (juce::KeyPress ('3', {}, '3')) && ! window.engine.octaveOn.load(), "number keys work the pedals");
 
     // The freeze's second footswitch, by key.
