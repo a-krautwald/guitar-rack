@@ -77,9 +77,9 @@ jobs:
           name: window-snapshot
           path: dist
 
-  # Pushing a tag such as v0.12.0 publishes that version, with the notes in docs/releases.
+  # Publishes a version once it reaches main, if docs/releases has notes for it and it isn't out yet.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [tests, windows]
     runs-on: ubuntu-latest
     permissions:
@@ -94,9 +94,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version=$(sed -nE 's/^project\(GuitarRack VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          notes="docs/releases/$version.md"
           name="GuitarRack-$version-windows-x64"
-          test -f "download/$name/Guitar Rack.exe" || { echo "The tag and the version in CMakeLists.txt differ"; exit 1; }
+          test -f "download/$name/Guitar Rack.exe"
+          if [ ! -f "$notes" ]; then echo "No $notes, so nothing to publish"; exit 0; fi
+          published=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+          if grep -qxF "v$version" <<< "$published"; then echo "v$version is already out"; exit 0; fi
           (cd "download/$name" && zip -r "../../$name.zip" .)
-          gh release create "$GITHUB_REF_NAME" "$name.zip" --verify-tag \
-            --title "Guitar Rack $version" --notes-file "docs/releases/$version.md"
+          gh release create "v$version" "$name.zip" --target "$GITHUB_SHA" \
+            --title "Guitar Rack $version" --notes-file "$notes"
