@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Look.h"
+#include "MidiMapper.h"
+#include "MidiPorts.h"
 #include "Presets.h"
 #include "Recorder.h"
 #include "Steam.h"
@@ -47,6 +49,8 @@ public:
     void resized() override;
     void sync();
 
+    const char* id() const { return parameter.id; }
+
     juce::Slider slider;
     std::unique_ptr<SyncButton> syncButton; // instead of a plain name
     /** The tempo that a knob with a sync button follows. */
@@ -68,6 +72,8 @@ public:
     Footswitch (rack::Switch&, const juce::String& name, const juce::String& key);
     void paintButton (juce::Graphics&, bool highlighted, bool down) override;
     void sync() { setToggleState (parameter.load(), juce::dontSendNotification); }
+
+    const char* id() const { return parameter.id; }
 
     bool isRocker = false; // as on an amp
     /** Drawn by the panel it's on, since the glow reaches past the switch. */
@@ -168,6 +174,7 @@ public:
     void setCaption (const juce::String&);
     /** Gives the pedal another footswitch, to the right of those it has. */
     StompButton& addStomp (const juce::String& name, const juce::String& tooltip);
+    StompButton& stomp (size_t index) { return *stomps[index]; }
     float widthNeeded() const override;
     void sync() override;
     void switchOn() override;
@@ -266,7 +273,15 @@ public:
     juce::ComboBox inputChoice, outputChoice, presetChoice;
     juce::TextButton mute { "Mute" };
     juce::Label notice, status;
-    juce::TextButton noticeAction, record { "Record" };
+    juce::TextButton noticeAction, record { "Record" }, mapMidi { "Map MIDI" };
+
+    MidiMap midi;
+    MidiMapper midiMapper { midi };
+    void setMapping (bool);
+    /** What a controller sent, on the message thread. The time is in milliseconds. */
+    void midiArrived (const juce::String& device, const juce::MidiMessage&, double now);
+    /** Sends lights to a controller. Replace it to see what would be sent. */
+    std::function<void (const juce::String& device, const juce::MidiMessage&)> sendMidi;
 
     /** Saves the sound under this name. Returns what's wrong with the name, or nothing. */
     juce::String savePreset (const juce::String& name);
@@ -320,6 +335,9 @@ private:
     /** Where something is, or is on its way to, or will land when it's dropped. */
     juce::Rectangle<float> placeOf (const BoardUnit&) const;
     void addToFreeze();
+    void addMidiTargets();
+    void midiChanged();
+    void openControllers();
     StompButton* superTrigger = nullptr;
     void loadSettings();
     void saveSettings();
@@ -377,6 +395,9 @@ private:
     juce::ComponentAnimator animator;
     juce::TextButton savePresetButton { "Save" };
     int presetTicks = 0;
+    juce::String midiHint;
+    int midiHintTicks = 0;
+    MidiPorts midiPorts; // the first to go, so that nothing arrives for a window that's closing
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

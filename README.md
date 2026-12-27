@@ -8,7 +8,7 @@ A guitar pedal board for Windows, for practising doom, atmospheric black metal a
 
 Get the file ending in `windows-x64.zip`, extract it, and open **Guitar Rack.exe**. There's nothing to install. The app isn't signed, so Windows may say that it protected your PC: choose **More info**, then **Run anyway**. Then see [Setting up](#setting-up).
 
-Version 0.12.0 has these, in the order the signal usually passes through them:
+Version 0.13.0 has these, in the order the signal usually passes through them:
 
 | Pedal | What it does |
 | --- | --- |
@@ -55,6 +55,21 @@ Presets remember which knobs follow the tempo, but leave the tempo itself alone.
 Pick one at the top of the window: **Doom**, **Atmospheric black metal** or **Drone**, each with only the pedals it uses, or **Empty board**. **Save** keeps the current sound as a preset of your own, including the pedals on the board and their order. Presets leave the input trim, gate threshold, output level and mute alone, since those belong to your guitar and room. If you load a preset without saving your changes, they're kept under **Last unsaved sound**.
 
 ![The Doom preset, with the pedals it uses on the board and the rest on the shelf](docs/screenshots/preset.jpg)
+
+## MIDI controllers
+
+A foot controller or a box of knobs can work the pedals. Press **Map MIDI**, click a knob or a switch on the screen, then turn or press what you want it on. Go on with the next one, and press Esc or **Done** when you're finished. A controller that's plugged in later appears by itself.
+
+![Mapping: the pedals are dimmed, and labels show which button or knob of the controller moves what](docs/screenshots/midi.jpg)
+
+Everything on the pedals and the amp can be mapped, and so can the tuner, tap tempo, mute, record, input trim and output level. A few things to know:
+
+- **Switches** can be on buttons that send control changes, notes or program changes. If a button only works on every other press, click its pedal in Map MIDI and choose **Latching switch** or **Momentary switch**.
+- **Knobs** can be on knobs, faders, expression pedals, pitch bend and endless knobs. With **Pick up** on, nothing moves until the knob on the controller reaches the position on the screen, so the sound doesn't jump after you load a preset.
+- **Pads** on a knob turn it up full for as long as you hold them. On the modulation's type they step through the choices.
+- **Lights** sends the positions back to the controller, for those with lights, rings or motor faders. It's off to begin with.
+
+A pedal on the shelf doesn't respond, just as with the keyboard. Mappings belong to your controller, so presets leave them alone. If a controller doesn't connect, close other music software: on many computers only one program can use it at a time.
 
 ## Setting up
 
@@ -111,7 +126,7 @@ cmake --build build-dsp
 ctest --test-dir build-dsp
 ```
 
-`app_tests` runs the real window against simulated soundcards.
+`app_tests` runs the real window against simulated soundcards and a simulated MIDI controller.
 
 ## Licence
 

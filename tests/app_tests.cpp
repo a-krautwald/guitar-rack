@@ -676,6 +676,205 @@ void testTempoStrip()
     check (window.tempoStrip.number.getText() == "120", "the tempo is remembered");
 }
 
+/** Plays the part of a MIDI controller. The time moves on by itself, faster than that of the window. */
+struct Controller
+{
+    explicit Controller (MainComponent& w) : window (w) {}
+
+    void send (const juce::MidiMessage& m, double wait = 10.0) { window.midiArrived ("Pedalboard", m, now += wait); }
+    void cc (int number, int value, double wait = 10.0)       { send (juce::MidiMessage::controllerEvent (1, number, value), wait); }
+    void stomp (int number)
+    {
+        cc (number, 127);
+        cc (number, 0);
+    }
+    void sweep (int number, int from, int to)
+    {
+        for (int v = from; v != to; v += from < to ? 1 : -1)
+            cc (number, v);
+        cc (number, to);
+    }
+
+    MainComponent& window;
+    double now = 1000.0;
+};
+
+void testMidi()
+{
+    using Unit = rack::Engine::Unit;
+    juce::TemporaryFile file;
+    juce::PropertiesFile settings (file.getFile(), {});
+    {
+        MainComponent window (settings, nullptr);
+        auto& engine = window.engine;
+        auto& map = window.midi;
+        auto& mapper = window.midiMapper;
+        Controller controller (window);
+
+        juce::StringArray ids;
+        for (const auto& t : map.targets)
+            ids.addIfNotAlreadyThere (t.id);
+        check (ids.size() == static_cast<int> (map.targets.size()), "every knob and switch has a MIDI name of its own");
+        controller.stomp (20);
+        check (engine.fuzzOn.load(), "an unknown button does nothing");
+
+        // Learning
+        window.mapMidi.onClick();
+        check (mapper.isVisible() && mapper.tileFor ("fuzzOn") != nullptr, "mapping shows what can be mapped");
+        mapper.tileFor ("fuzzOn")->onClick();
+        controller.stomp (20);
+        check (map.forTarget ("fuzzOn") != nullptr && map.forTarget ("fuzzOn")->style == MidiStyle::momentary, "a button is learned");
+        check (engine.fuzzOn.load(), "without stepping on the pedal");
+        mapper.tileFor ("fuzzTone")->onClick();
+        controller.sweep (21, 100, 90);
+        controller.cc (99, 5);
+        check (map.forTarget ("fuzzTone")->source.number == 21, "so is a knob, in spite of a jittery neighbour");
+        mapper.tileFor ("delayRepeats")->onClick();
+        for (int i = 0; i < 5; ++i)
+            controller.cc (22, 1, i == 0 ? 1000.0 : 10.0);
+        check (map.forTarget ("delayRepeats")->style == MidiStyle::endless1, "an endless knob is recognised");
+        mapper.tileFor ("octaveOn")->onClick();
+        controller.cc (23, 127, 1000.0);
+        mapper.refresh (controller.now + 2000.0);
+        check (map.forTarget ("octaveOn")->style == MidiStyle::latching, "and a button that latches");
+        mapper.tileFor ("superFreezeTrigger")->onClick();
+        controller.send (juce::MidiMessage::noteOn (10, 36, 0.8f), 1000.0);
+        controller.send (juce::MidiMessage::noteOff (10, 36));
+        mapper.tileFor ("modulationType")->onClick();
+        controller.send (juce::MidiMessage::programChange (1, 4), 1000.0);
+        mapper.tileFor ("outputLevel")->onClick();
+        controller.send (juce::MidiMessage::noteOn (10, 37, 0.8f), 1000.0);
+        check (map.forTarget ("outputLevel") == nullptr && mapper.message.getText().contains ("fader"), "a pad can't turn the output up full");
+        mapper.tileFor ("reverbMix")->onClick();
+        controller.send (juce::MidiMessage::programChange (1, 9), 1000.0);
+        check (map.forTarget ("reverbMix") == nullptr, "and a program change can't turn a knob");
+        controller.send (juce::MidiMessage::noteOn (10, 38, 0.8f), 1000.0);
+        check (map.forTarget ("reverbMix") != nullptr, "but a pad can");
+        mapper.showControllers ({ "Pedalboard" }, {});
+        snapshot (window, "-midi");
+        window.keyPressed (juce::KeyPress (juce::KeyPress::escapeKey));
+        check (! mapper.isVisible(), "Esc ends it");
+
+        // Stomps
+        controller.stomp (20);
+        check (! engine.fuzzOn.load() && ! window.pedal (Unit::fuzz).footswitch->getToggleState(), "a button steps on the pedal");
+        controller.stomp (20);
+        check (engine.fuzzOn.load(), "and again");
+        controller.cc (23, 0);
+        const auto afterOne = engine.octaveOn.load();
+        controller.cc (23, 127);
+        check (afterOne && ! engine.octaveOn.load(), "each press of a latching button counts");
+        controller.send (juce::MidiMessage::programChange (1, 4));
+        controller.send (juce::MidiMessage::programChange (1, 4));
+        check (juce::exactlyEqual (engine.modulationType.load(), 2.0f), "program changes step through a selector");
+        controller.send (juce::MidiMessage::programChange (1, 4));
+        check (juce::exactlyEqual (engine.modulationType.load(), 0.0f), "and start over");
+        controller.send (juce::MidiMessage::noteOn (10, 38, 0.8f));
+        const auto held = engine.reverbMix.load();
+        controller.send (juce::MidiMessage::noteOff (10, 38));
+        check (juce::exactlyEqual (held, 10.0f) && juce::exactlyEqual (engine.reverbMix.load(), 4.0f), "a pad turns a knob up for as long as it's held");
+        std::vector<float> in (48000), left (in), right (in);
+        for (size_t i = 0; i < in.size(); ++i)
+            in[i] = 0.2f * std::sin (0.03f * static_cast<float> (i));
+        window.prepare (48000.0);
+        engine.process (in.data(), left.data(), right.data(), 48000);
+        controller.send (juce::MidiMessage::noteOn (10, 36, 0.8f));
+        engine.process (in.data(), left.data(), right.data(), 48000);
+        check (engine.superLayers.load() == 1, "a pad freezes a layer");
+
+        // Knobs: the tone is at 4 out of 10
+        controller.cc (21, 100);
+        check (juce::exactlyEqual (engine.fuzzTone.load(), 4.0f), "a knob waits until it's picked up");
+        window.refresh();
+        check (window.notice.getText().contains ("keep turning"), "with a hint");
+        controller.sweep (21, 100, 0);
+        check (juce::exactlyEqual (engine.fuzzTone.load(), 0.0f), "then it follows");
+        controller.sweep (21, 0, 127);
+        check (juce::exactlyEqual (engine.fuzzTone.load(), 10.0f), "all the way");
+        window.pedal (Unit::fuzz).knobs[1]->slider.setValue (5.0, juce::sendNotificationSync);
+        controller.cc (21, 120);
+        check (juce::exactlyEqual (engine.fuzzTone.load(), 5.0f), "it lets go when the knob is moved by hand");
+        map.pickUp = false;
+        controller.cc (21, 0);
+        check (juce::exactlyEqual (engine.fuzzTone.load(), 0.0f), "or jumps, with pick up off");
+        map.pickUp = true;
+        for (int i = 0; i < 10; ++i)
+            controller.cc (22, 1);
+        check (std::abs (engine.delayRepeats.load() - 6.0f) < 0.05f, "an endless knob turns up");
+        for (int i = 0; i < 20; ++i)
+            controller.cc (22, 127);
+        check (std::abs (engine.delayRepeats.load() - 4.0f) < 0.05f, "and down");
+        map.assign ({ "Pedalboard", MidiSource::Type::controller, 1, 30 }, "fuzzLevel", MidiStyle::endless1);
+        for (int i = 0; i < 25; ++i)
+            controller.cc (30, 1);
+        check (std::abs (engine.fuzzLevelDb.load() - 6.0f) < 0.6f, "also where the knob moves in whole decibels");
+
+        // A knob that follows the tempo picks a number of beats.
+        map.assign ({ "Pedalboard", MidiSource::Type::controller, 1, 31 }, "delayTime", MidiStyle::position);
+        auto& time = *window.pedal (Unit::delay).knobs[0];
+        time.syncButton->setToggleState (true, juce::sendNotificationSync);
+        time.syncButton->onClick();
+        const auto milliseconds = engine.delayMs.load();
+        controller.sweep (31, 0, 127);
+        check (juce::exactlyEqual (engine.delayTiming.division.load(), static_cast<float> (rack::half)) && juce::exactlyEqual (engine.delayMs.load(), milliseconds),
+               "a knob that follows the tempo picks a length");
+
+        // On the shelf
+        window.takeOffBoard (window.pedal (Unit::fuzz));
+        const auto wasOn = engine.fuzzOn.load();
+        controller.stomp (20);
+        controller.sweep (21, 0, 127);
+        check (engine.fuzzOn.load() == wasOn && juce::exactlyEqual (engine.fuzzTone.load(), 0.0f), "a pedal on the shelf is left alone");
+        window.addToBoard (window.pedal (Unit::fuzz));
+
+        // Lights
+        std::vector<juce::MidiMessage> sent;
+        window.sendMidi = [&sent] (const juce::String&, const juce::MidiMessage& m) { sent.push_back (m); };
+        window.refresh();
+        check (sent.empty(), "nothing is sent to the controller unless asked for");
+        map.sendLights = true;
+        window.refresh();
+        const auto isLit = [&sent] (int number, int value)
+        {
+            return std::any_of (sent.begin(), sent.end(), [&] (auto& m) { return m.isController() && m.getControllerNumber() == number && m.getControllerValue() == value; });
+        };
+        check (isLit (20, 127), "then it lights up a pedal that's on");
+        sent.clear();
+        window.refresh();
+        check (sent.empty(), "once");
+        window.pedal (Unit::fuzz).footswitch->setToggleState (false, juce::sendNotification);
+        window.refresh();
+        check (sent.size() == 1 && isLit (20, 0), "and puts it out");
+        map.sendLights = false;
+
+        // One pairing for each
+        window.setMapping (true);
+        mapper.tileFor ("sustainOn")->onClick();
+        controller.cc (20, 127, 1000.0);
+        check (map.forTarget ("fuzzOn") == nullptr && mapper.message.getText().contains ("instead of Fuzz"), "a button moves from one pedal to another");
+        window.keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+        check (map.forTarget ("sustainOn") == nullptr, "Delete takes it off");
+        controller.cc (20, 127, 1000.0);
+        window.setMapping (false);
+    }
+    MainComponent window (settings, nullptr);
+    Controller controller (window);
+    const auto before = window.engine.sustainOn.load();
+    controller.stomp (20);
+    check (window.engine.sustainOn.load() != before, "mappings are remembered");
+    window.midi.load (juce::parseXML ("<MIDI><MAP target='nope' style='momentary' type='note' channel='1' number='1'/>"
+                                      "<MAP target='fuzzOn' style='position' type='note' channel='1' number='1'/>"
+                                      "<MAP target='fuzzOn' style='momentary' type='note' channel='17' number='1'/><X/></MIDI>").get());
+    check (window.midi.all().empty(), "and damaged ones are dropped");
+
+    check (MidiMap::guessStyle ({ 10, 11, 12, 13 }) == MidiStyle::position && MidiMap::guessStyle ({ 127, 127, 126 }) == MidiStyle::endless1
+               && MidiMap::guessStyle ({ 63, 63, 62 }) == MidiStyle::endless2 && MidiMap::guessStyle ({ 1, 1, 65, 65 }) == MidiStyle::endless3,
+           "the kinds of endless knobs are told apart");
+    check (MidiMap::steps (MidiStyle::endless1, 123) == -5 && MidiMap::steps (MidiStyle::endless2, 59) == -5 && MidiMap::steps (MidiStyle::endless3, 69) == -5, "and turn the right way");
+    check (! MidiEvent::read ({}, juce::MidiMessage::midiClock()) && ! MidiEvent::read ({}, juce::MidiMessage::allNotesOff (1)), "a controller's clock is ignored");
+    check (MidiPorts::nameOf ("2- Pedalboard") == "Pedalboard" && MidiPorts::nameOf ("FCB- 1010") == "FCB- 1010", "a controller keeps its name in another USB port");
+}
+
 /** Version 0.9.0 always had every pedal on the board. */
 void testBoardsFrom090()
 {
@@ -855,6 +1054,7 @@ int main (int argc, char* argv[])
     testBoardsFrom090();
     testBoardsFrom011();
     testTempoStrip();
+    testMidi();
     testPresets();
     testPresetsFromBeforeSuperFreeze();
     testQuietInput();

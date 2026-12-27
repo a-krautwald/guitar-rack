@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-project(GuitarRack VERSION 0.12.0 LANGUAGES C CXX)
+project(GuitarRack VERSION 0.13.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,7 +33,7 @@ if(GUITAR_RACK_BUILD_APP)
         assets/fonts/BarlowCondensed-SemiBold.ttf
         assets/fonts/NewRocker-Regular.ttf
         assets/fonts/PermanentMarker-Regular.ttf)
-    add_library(rack_app STATIC src/app/MainComponent.cpp src/app/Look.cpp src/app/Presets.cpp src/app/TempoStrip.cpp)
+    add_library(rack_app STATIC src/app/MainComponent.cpp src/app/MidiMap.cpp src/app/MidiMapper.cpp src/app/Look.cpp src/app/Presets.cpp src/app/TempoStrip.cpp)
     target_link_libraries(rack_app
         PRIVATE
             rack_fonts
